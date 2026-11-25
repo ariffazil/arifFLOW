@@ -50,6 +50,20 @@ human_agent:
 # Does not reclassify hermes-cron (infrastructure). YAML is loaded at MCP
 # process start — live report stays stale until that process recycles.
 
+  # 2026-11-23 A2A housekeeping backfill — live ledger spellings that resolved
+  # UNCLASSIFIED (measured 2026-11-23: 26 ids over 15,476 receipts).
+  - fi-008
+  - claude-fi-002
+  - fi-002
+  - openclaw
+  - arifos:openclaw
+  - irfanclaw
+  - arifos:hermes
+  - arifos:arif
+  - arifos:qwen-code/fi-003
+  - arifos:kimi-code/fi-008
+  - arifos:claude-code-kvm8
+
 # --- Interactive Sessions (sometimes consequence-bearing) ---
 interactive_session:
   # 2026-10-03 alignment: 333-AGI spawned subagent lanes appeared as actor
@@ -94,6 +108,14 @@ daemon:
   # chron reality-impact attestor (timer-driven, 1 Verify/day attestation rows)
   - chron-reality-impact-attestor
 
+  # 2026-11-23 A2A housekeeping backfill — Telegram bots and patrol loops
+  # (timer/socket driven, not human-initiated turns).
+  - forge-bot
+  - arifos:forge-bot
+  - receipt-reality-correlator
+  - capability-reprobe/cron
+  - 333-agi/agentic-web
+
 # --- Infrastructure Services (no consequence) ---
 # 2026-10-01 FI-003 coverage backfill (Reality Graph connectivity audit): actors
 # that were unlisted resolved to "unknown" at runtime and were excluded from
@@ -109,6 +131,11 @@ infrastructure:
   - chron
   # kernel emitting cooling overrides (session "cooling-override")
   - arifos
+
+  # 2026-11-23 A2A housekeeping backfill — organ/gateway aliases observed live.
+  - aforge
+  - aaa-gateway
+  - arifos:wealth-mcp
 
 # --- Synthetic Generators (no reality, pure noise) ---
 synthetic:
@@ -156,3 +183,14 @@ synthetic:
   - arifos:unsigned
   - unsigned
   - fix
+  # 2026-11-23 A2A housekeeping backfill — probe/canary fixtures.
+  # Declared synthetic so their exclusion from governance FQ is a decision, not
+  # an accident. `unattributed` is deliberately NOT declared: it is the residual
+  # bucket for receipts with no actor id, and laundering it into synthetic would
+  # hide a real attribution gap. Owner of that gap: identity attribution lane.
+  - arifos:fake-actor
+  - arifos:openclaw-e2e-probe
+  - arifos:canary-bot
+  - arifos:path-a-detector
+  - arifos:probe-cost
+  - arifos:probe-x
