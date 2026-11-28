@@ -19,7 +19,8 @@
       "scope": "inheritance_loop segment + finding D6 only. The 2026-10-01 file_edges / kernel_import_edges / systemd_edges derivation was NOT regenerated and its 2026-10-01 measurement stamp still stands.",
       "actor": "333-AGI (FI-001, BUILD lane)",
       "instrument": "ariffazil/arifOS :: scripts/measure_inheritance.py",
-      "recipe": "python3 scripts/measure_inheritance.py --json"
+      "recipe": "python3 scripts/measure_inheritance.py --json",
+      "snapshot_timestamp": "2026-11-28T19:25:16Z"
     }
   },
   "artifact": "arifOS federation file+flow graph (derived view)",
@@ -734,7 +735,7 @@
       "id": "D6",
       "severity": "HIGH",
       "claim": "a recorded consequence changes a later decision (institutional inheritance)",
-      "reality": "storage is broad, transmission is narrow, and the last link is unwitnessed: 182350 receipts scanned, 52269 carry a `consequence` payload, 3 bind to a scar, 0 carry a `governance_event`; 8 of 6723 governed_events rows carry a consequence measurement; 0 of 4 detection codes name a failure class",
+      "reality": "storage is broad, transmission is narrow, and the last link is unwitnessed: 183763 receipts scanned, 52576 carry a `consequence` payload, 3 bind to a scar, 0 carry a `governance_event`; 20 of 6735 governed_events rows carry a consequence measurement; 0 of 4 detection codes name a failure class",
       "evidence": [
         "arifflow POST /fq_graph 2026-11-29",
         "arifflow POST /scar_policies 2026-11-29",
@@ -759,7 +760,7 @@
   "inheritance_loop": {
     "purpose": "The graphs above say who MAY act and where work travels. This one asks the other question: does a recorded consequence come back and change a LATER decision? Storage exists; transmission is the open link.",
     "status": "PARTIAL — storage broad, transmission narrow, last link unwitnessed",
-    "measured_at": "2026-11-28T18:58:27Z",
+    "measured_at": "2026-11-28T19:25:16Z",
     "measured_on": "KVM8 100.64.0.2",
     "actor": "333-AGI (FI-001, BUILD lane)",
     "instrument": {
@@ -792,19 +793,19 @@
         "id": "governed_event_record",
         "owner": "arifOS",
         "status": "LIVE",
-        "evidence": "6723 governed_events rows, 70 actors, last 2026-11-28T18:55:17Z"
+        "evidence": "6735 governed_events rows, 70 actors, last 2026-11-28T19:25:16Z"
       },
       {
         "id": "consequence_measured",
         "owner": "arifOS",
         "status": "PARTIAL",
-        "evidence": "8 of 6723 rows (0.119%) carry measurement_G / measurement_C_dark"
+        "evidence": "20 of 6735 rows (0.297%) carry measurement_G / measurement_C_dark"
       },
       {
         "id": "failure_class_identified",
         "owner": "arifOS",
         "status": "ABSENT",
-        "evidence": "4 detection codes, 0 of them a failure class; most frequent is empty (3822 rows), then HOLD:G=0:C_dark=0 (1285 rows, 11 days, recurring)"
+        "evidence": "4 detection codes, 0 of them a failure class; most frequent is empty (3822 rows), then HOLD:G=0:C_dark=0 (1291 rows, 11 days, recurring)"
       },
       {
         "id": "policy_emitted",
@@ -820,13 +821,16 @@
       }
     ],
     "ledger_arity": {
-      "receipts_scanned": 182350,
-      "beliefs_born": 182350,
+      "receipts_scanned": 183763,
+      "beliefs_born": 183763,
       "beliefs_superseded": 1,
       "supersession_events": 1,
-      "consequence_payloads": 52269,
+      "revision_rate": 5.441791873228017e-06,
+      "consequence_payloads": 52576,
       "scar_bindings": 3,
       "governance_events": 0,
+      "max_scar_to_policy_ms": 465043,
+      "max_policy_to_invoice_ms": 14520000,
       "note": "arifFlow ledger counters: a receipt counts as an 'invoice' when its payload carries `consequence`, as a policy when it carries `scar_binding`, and as a governance event when it carries `governance_event`. Consequences are plentiful; scar bindings are rare; governance events are zero."
     },
     "metric": {
