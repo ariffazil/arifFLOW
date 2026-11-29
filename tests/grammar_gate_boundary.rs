@@ -71,7 +71,8 @@ fn legacy_receipt_without_gate_state_is_untouched() {
 //    daemon does not rewrite history for receipts minted before this release.
 #[test]
 fn legacy_hold_survives_when_no_gate_state_present() {
-    let raw = minimal_receipt_json("").replace(r#""floor_verdict": "Pass""#, r#""floor_verdict": "Hold""#);
+    let raw = minimal_receipt_json("")
+        .replace(r#""floor_verdict": "Pass""#, r#""floor_verdict": "Hold""#);
     let mut receipt: FlowReceipt = serde_json::from_str(&raw).expect("legacy receipt parses");
     receipt.normalise_gate_state();
     assert_eq!(receipt.floor_verdict, arifflow::receipt::FloorVerdict::Hold);
@@ -118,7 +119,10 @@ fn builder_derives_legacy_field_from_gate_state() {
     let raw = minimal_receipt_json(r#", "metabolic_gate_state": "THROTTLED""#);
     let receipt: FlowReceipt = serde_json::from_str(&raw).expect("receipt parses");
     let receipt = receipt.with_metabolic_gate_state(MetabolicGateState::Throttled);
-    assert_eq!(receipt.floor_verdict, arifflow::receipt::FloorVerdict::Caution);
+    assert_eq!(
+        receipt.floor_verdict,
+        arifflow::receipt::FloorVerdict::Caution
+    );
     assert_eq!(
         receipt.metabolic_gate_state,
         Some(MetabolicGateState::Throttled)

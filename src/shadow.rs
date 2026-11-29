@@ -20,7 +20,7 @@
 //! counts; execute side excludes T0Observe. The two differ exactly by the
 //! session-binding and replay guards.
 
-use crate::receipt::{FlowReceipt, RiskClass, StepType};
+use crate::receipt::{FlowReceipt, RiskClass};
 use serde::Serialize;
 use sha3::{Digest, Sha3_256};
 
@@ -205,7 +205,9 @@ pub fn observe(window: &[FlowReceipt], window_size: usize) -> ShadowFrame {
     let end = window.last().map(|r| r.created_at.to_rfc3339());
     let newest = window.last().map(|r| r.created_at);
     let age_ms = newest.map(|t| {
-        let d = chrono::Utc::now().signed_duration_since(t).num_milliseconds();
+        let d = chrono::Utc::now()
+            .signed_duration_since(t)
+            .num_milliseconds();
         if d < 0 { 0 } else { d as u64 }
     });
 
@@ -270,8 +272,9 @@ pub fn observe(window: &[FlowReceipt], window_size: usize) -> ShadowFrame {
             "NONE — the shadow plane never releases anything. Holds, throttles and releases remain \
              governed by the enforced rule set and by arifOS judgment."
                 .to_string(),
-        enforcement_effect: "NONE — this frame is a read-only projection; it cannot hold, throttle, \
+        enforcement_effect:
+            "NONE — this frame is a read-only projection; it cannot hold, throttle, \
              release, admit or judge."
-            .to_string(),
+                .to_string(),
     }
 }
