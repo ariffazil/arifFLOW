@@ -13,7 +13,15 @@
       "/root/.qwen/settings.json mcpServers block",
       "code sweep over *.py *.ts *.js *.rs *.sh *.yaml *.json *.service excluding node_modules/venv/dist/build/archive/BACKUPS",
       "/root/AAA/forge_work/2026-08-18-graph-engineering-audit/AUDIT.md (prior shape classification)"
-    ]
+    ],
+    "remeasured": {
+      "at": "2026-11-29",
+      "scope": "inheritance_loop segment + finding D6 only. The 2026-10-01 file_edges / kernel_import_edges / systemd_edges derivation was NOT regenerated and its 2026-10-01 measurement stamp still stands.",
+      "actor": "333-AGI (FI-001, BUILD lane)",
+      "instrument": "ariffazil/arifOS :: scripts/measure_inheritance.py",
+      "recipe": "python3 scripts/measure_inheritance.py --json",
+      "snapshot_timestamp": "2026-11-28T19:25:16Z"
+    }
   },
   "artifact": "arifOS federation file+flow graph (derived view)",
   "flow_spine": {
@@ -722,12 +730,147 @@
         "chron-mcp probe 2026-10-01",
         "organs.yaml live_probe_2026_09_18 predictions_verified: 0"
       ]
+    },
+    {
+      "id": "D6",
+      "severity": "HIGH",
+      "claim": "a recorded consequence changes a later decision (institutional inheritance)",
+      "reality": "storage is broad, transmission is narrow, and the last link is unwitnessed: 183763 receipts scanned, 52576 carry a `consequence` payload, 3 bind to a scar, 0 carry a `governance_event`; 20 of 6735 governed_events rows carry a consequence measurement; 0 of 4 detection codes name a failure class",
+      "evidence": [
+        "arifflow POST /fq_graph 2026-11-29",
+        "arifflow POST /scar_policies 2026-11-29",
+        "arifflow POST /gov_events 2026-11-29",
+        "arifOS scripts/measure_inheritance.py 2026-11-29"
+      ],
+      "fix_2026_11_29": [
+        "instrument the 'a prior consequence was recalled AND changed this verdict' signal at the judge boundary — this is the CSI numerator",
+        "classify detection codes by failure type instead of echoing the verdict plus two zeros",
+        "bind a consequence to its scar at record time so policies are not orphaned from their cause"
+      ],
+      "note": "every node of the chain is real and instrumented; what is missing is the edge from consequence to behaviour. This is the gap between a governance kernel and a consequence operating system."
     }
   ],
   "did_not_do": [
     "did NOT mint FLOW_GRAPH.json (Phase 7 lock, F13 item D)",
     "did NOT write into /root/AAA/governance/ or /root/AAA/federation/",
     "did NOT mutate any organ, unit, config, or SOT",
-    "did NOT fix the drifts (reported; fixes are reversible and in BUILD lane on request)"
-  ]
+    "did NOT fix the drifts (reported; fixes are reversible and in BUILD lane on request)",
+    "did NOT regenerate the 2026-10-01 file_edges / kernel_import_edges / systemd_edges derivation on 2026-11-29 — only the inheritance_loop segment was re-measured"
+  ],
+  "inheritance_loop": {
+    "purpose": "The graphs above say who MAY act and where work travels. This one asks the other question: does a recorded consequence come back and change a LATER decision? Storage exists; transmission is the open link.",
+    "status": "PARTIAL — storage broad, transmission narrow, last link unwitnessed",
+    "measured_at": "2026-11-28T19:25:16Z",
+    "measured_on": "KVM8 100.64.0.2",
+    "actor": "333-AGI (FI-001, BUILD lane)",
+    "instrument": {
+      "repo": "ariffazil/arifOS",
+      "path": "scripts/measure_inheritance.py",
+      "recipe": "python3 scripts/measure_inheritance.py --json",
+      "read_only": true,
+      "reads": [
+        "/var/lib/arifos/apex_metrics.db (sqlite, mode=ro) — governed_events",
+        "/opt/arifos/app/static/scar.json — institutional scar store",
+        "POST http://127.0.0.1:7073/scar_policies — consequence policies",
+        "POST http://127.0.0.1:7073/gov_events — arifFlow governance events",
+        "POST http://127.0.0.1:7073/fq_graph — ledger shape + latency"
+      ]
+    },
+    "links": [
+      {
+        "id": "scar_store",
+        "owner": "arifOS",
+        "status": "LIVE",
+        "evidence": "5 scars at /opt/arifos/app/static/scar.json (SCAR_001..SCAR_005)"
+      },
+      {
+        "id": "judge_scar_recall",
+        "owner": "arifOS",
+        "status": "LIVE",
+        "evidence": "P3-5_SCAR_JURISPRUDENCE recall path in arifosmcp/runtime/tools.py; surfaced into seal_output['scar_recall']"
+      },
+      {
+        "id": "governed_event_record",
+        "owner": "arifOS",
+        "status": "LIVE",
+        "evidence": "6735 governed_events rows, 70 actors, last 2026-11-28T19:25:16Z"
+      },
+      {
+        "id": "consequence_measured",
+        "owner": "arifOS",
+        "status": "PARTIAL",
+        "evidence": "20 of 6735 rows (0.297%) carry measurement_G / measurement_C_dark"
+      },
+      {
+        "id": "failure_class_identified",
+        "owner": "arifOS",
+        "status": "ABSENT",
+        "evidence": "4 detection codes, 0 of them a failure class; most frequent is empty (3822 rows), then HOLD:G=0:C_dark=0 (1291 rows, 11 days, recurring)"
+      },
+      {
+        "id": "policy_emitted",
+        "owner": "arifFlow",
+        "status": "LIVE",
+        "evidence": "3 policies from POST /scar_policies; all 3 name an enforcement_surface (arifOS:8088 judge P3-5 scar recall + A-FORGE deploy receipt)"
+      },
+      {
+        "id": "policy_enforced",
+        "owner": "arifOS + A-FORGE",
+        "status": "ABSENT",
+        "evidence": "no surface records 'a prior consequence was recalled and changed this verdict' — the CSI numerator has no signal"
+      }
+    ],
+    "ledger_arity": {
+      "receipts_scanned": 183763,
+      "beliefs_born": 183763,
+      "beliefs_superseded": 1,
+      "supersession_events": 1,
+      "revision_rate": 5.441791873228017e-06,
+      "consequence_payloads": 52576,
+      "scar_bindings": 3,
+      "governance_events": 0,
+      "max_scar_to_policy_ms": 465043,
+      "max_policy_to_invoice_ms": 14520000,
+      "note": "arifFlow ledger counters: a receipt counts as an 'invoice' when its payload carries `consequence`, as a policy when it carries `scar_binding`, and as a governance event when it carries `governance_event`. Consequences are plentiful; scar bindings are rare; governance events are zero."
+    },
+    "metric": {
+      "name": "Consequence Survival Index",
+      "formula": "(decisions altered by an inherited consequence) / (applicable inherited consequences)",
+      "status": "UNKNOWN",
+      "numerator": "no surface records 'a prior consequence was recalled and changed this verdict'",
+      "denominator_proxy": "count of non-verdict failure classes recorded in governed_events",
+      "denominator_proxy_value": 0,
+      "in_tree_equivalent": "arifOS tests/agentic_conformance/metrics.py :: compute_scar_effectiveness(prevented_repeat_failures, prior_sealed_failure_modes) — identical ratio, proven only against in-memory mock agents"
+    },
+    "open_proposals": {
+      "note": "Candidate owners for the inheritance layer. Moving a role between organs moves authority; these are recorded, NOT ratified. Current ceilings stand.",
+      "candidates": [
+        {
+          "role": "record the scar-consultation receipt",
+          "candidate": "FRAME",
+          "current_ceiling": "OBSERVE_ONLY"
+        },
+        {
+          "role": "inheritance ledger (what survived)",
+          "candidate": "CHRON",
+          "current_ceiling": "COMPUTE_ONLY"
+        },
+        {
+          "role": "measure adaptation, not activity",
+          "candidate": "WELL",
+          "current_ceiling": "REFLECT_ONLY"
+        },
+        {
+          "role": "route by consequence, not by document",
+          "candidate": "AAA",
+          "current_ceiling": "DISPLAY_ONLY"
+        },
+        {
+          "role": "execute with the scar consulted",
+          "candidate": "A-FORGE",
+          "current_ceiling": "EXECUTE_AFTER_SEAL"
+        }
+      ]
+    }
+  }
 }
