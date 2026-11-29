@@ -110,6 +110,16 @@ behavior.
 | A5 | Metabolic-Closure | Every run ends: cooling receipt, leases closed |
 | A6 | Flow Observes, Never Interprets | Same as F6 — enforced at both planes |
 
+### Claim (R1) — agent-applied, NOT machine-enforced
+
+**R1 · INV-RESOLUTION-001 · Observed ≠ Resolved.** A measurement is not evidence about an
+object until object resolution is verified; absence observed on an unresolved reference is
+not absence of reality. Canonical form, four failure classes and the falsifier live in
+`ARIFLOW_KERNEL_CANON.md` § Claim Invariants (R1).
+
+This is **not** in the FQ gate. `/check` does not enforce it, and must not be read as if it
+does — that misreading is the failure mode the invariant exists to catch.
+
 ## Invariant Enforcement (FQ Gate)
 
 The daemon (:7073) automatically enforces F0-F6:

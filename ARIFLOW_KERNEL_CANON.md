@@ -66,6 +66,48 @@ These govern how individual execution lanes operate within arifFLOW's scheduling
 
 ---
 
+## Claim Invariants (R1) — agent-applied, NOT machine-enforced
+
+A third class, added 2026-11-30 on F13 order *"jadikan INV-RESOLUTION-001 invariant arifFLOW"*.
+The F-series governs movement, the A-series governs lanes, this series governs **claims**.
+Unlike F0-F6 it is **not** enforced by the daemon at `:7073` and does not appear in `/check`.
+
+| ID | Name | Rule |
+|----|------|------|
+| **R1** | Observed ≠ Resolved (INV-RESOLUTION-001) | A measurement is not evidence about an object until object resolution is verified. Absence observed on an unresolved reference shall not be interpreted as absence of reality. |
+
+Canonical form — resolution may not be skipped:
+
+```
+Reality → Observe → Resolve → Interpret → Judge → Authorize → Execute → Witness → Adapt
+```
+
+Failure classes:
+
+| Class | Shape |
+|-------|-------|
+| `OBSERVED_WITHOUT_RESOLUTION` | object measured unknown — wrong path, branch, repo, receipt, timeseries |
+| `RESOLUTION_DRIFT` | observed object ≠ intended object |
+| `INTERPRETATION_DRIFT` | evidence true, interpretation unsupported |
+| `GOVERNANCE_DRIFT` | decision proposed before object resolution |
+
+Falsifier — R1 fails wherever a measurement artifact is classified as reality:
+
+```
+0 files          ≠ empty directory
+retrieved memory ≠ inherited lesson
+observed event   ≠ causal factor
+recorded receipt ≠ governance
+```
+
+**Why this is prose and not code.** R1 is violated in sentences and in probes, by agents and
+by humans, before any daemon sees it. `src/governance/invariants.rs` computes flow-plane state;
+it cannot resolve a reference. Labelling this series "enforced" would itself be the failure the
+invariant forbids — a claim about an object (this rule) that the measuring surface (`/check`)
+does not actually cover.
+
+---
+
 ## What arifFLOW Is NOT
 
 | arifFLOW is NOT | Because |
