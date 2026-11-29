@@ -143,7 +143,7 @@ The denominator half of that ratio is arifFlow's to provide — it knows how man
 
 ### Read-only query surfaces
 
-The inheritance chain is inspectable without mutating anything. All are `POST` with `{}` unless noted:
+The inheritance chain is inspectable without mutating anything. All are `POST`; the body is `{}` unless noted:
 
 | Surface | Method | Returns |
 |---|---|---|
@@ -151,7 +151,7 @@ The inheritance chain is inspectable without mutating anything. All are `POST` w
 | `/scar_policies` | POST | Active consequence policies, with `enforcement_ref` + `enforcement_surface` |
 | `/gov_events` | POST | Governance events recorded in the ledger |
 | `/consequences` | POST | Recorded consequences |
-| `/lineage` | POST | Receipt lineage (hash chain) |
+| `/lineage` | POST | Receipt lineage (hash chain) — body requires `{"receipt_id": "<id>"}` |
 | `/health` | GET | Status + FQ vector (the one `GET` surface) |
 
 ---
@@ -265,7 +265,7 @@ Disclosure policy and threat model: [`SECURITY.md`](./SECURITY.md).
 
 ---
 
-*Revision 2026-11-29 — Added **The inheritance layer** section: arifFlow's half of the consequence-inheritance chain, measured live (183,763 receipts · 52,576 consequence payloads · 3 scar bindings · 3 active policies naming an enforcement surface · 0 governance events), the Consequence Survival Index with its numerator honestly reported as absent, measured transmission latency (`scar_to_policy_ms` up to ~465 s), and the read-only query surfaces that expose the chain. [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) gained an `inheritance_loop` segment (with its own re-measurement stamp — the 2026-10-01 file/flow derivation was **not** regenerated) and finding `D6`. Counts corrected on 2026-11-29 against a single instrument snapshot (2026-11-28T19:25:16Z) after an independent verifier found cross-file numeric drift between this README, [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) and the arifOS README. Prior revision: 2026-10-16 — restructured under AGENTIC-README-DOCTRINE v1 (attention layer for humans, agents and institutions; dynamic state probed and dated, never hand-carried). Pre-doctrine text preserved verbatim in [`docs/archive/README-2026-10-16-pre-doctrine.md`](./docs/archive/README-2026-10-16-pre-doctrine.md).*
+*Revision 2026-11-29 — Added **The inheritance layer** section: arifFlow's half of the consequence-inheritance chain, measured live (183,763 receipts · 52,576 consequence payloads · 3 scar bindings · 3 active policies naming an enforcement surface · 0 governance events), the Consequence Survival Index with its numerator honestly reported as absent, measured transmission latency (`scar_to_policy_ms` up to ~465 s), and the read-only query surfaces that expose the chain — each surface's request body measured live on 2026-11-29 (`/lineage` requires `receipt_id` and answers HTTP 400 `receipt_id is required` otherwise; the other four accept `{}`). [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) gained an `inheritance_loop` segment (with its own re-measurement stamp — the 2026-10-01 file/flow derivation was **not** regenerated) and finding `D6`. Counts corrected on 2026-11-29 against a single instrument snapshot (2026-11-28T19:25:16Z) after an independent verifier found cross-file numeric drift between this README, [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) and the arifOS README. Prior revision: 2026-10-16 — restructured under AGENTIC-README-DOCTRINE v1 (attention layer for humans, agents and institutions; dynamic state probed and dated, never hand-carried). Pre-doctrine text preserved verbatim in [`docs/archive/README-2026-10-16-pre-doctrine.md`](./docs/archive/README-2026-10-16-pre-doctrine.md).*
 
 **DITEMPA BUKAN DIBERI** — Forged, Not Given. *Flow observes. arifOS judges. A-FORGE executes. The pulse never commands.*
 
