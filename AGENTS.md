@@ -203,6 +203,30 @@ STDIN/STDOUT JSON-L protocol — arifOS sends commands, arifFlow streams verdict
 4. `verdict {class: SEAL|HOLD|VOID|SABAR, ...}` → commit verdict
 5. `stop` → emits `cooling {total_steps, final_root, leases_closed}`
 
+## Publish path — documentation goes through a PR (F13 order 2026-11-30)
+
+Documentation and canon changes reach `main` by **pull request**, never by a direct push.
+
+**Why.** On 2026-11-30 a direct `main` push landed `afc81b5..9c3042c` while printing
+`Bypassed rule violations for refs/heads/main: Required status check "cargo check --locked && cargo build --locked" is expected`.
+The ref moved and the required check never ran. The same workflow already lists `pull_request` in its
+triggers, so a PR makes that check a precondition of merge instead of something bypassed after it.
+
+**How.**
+
+```
+git switch -c docs/<slug>
+git commit -am "docs(...): ..."
+git push origin docs/<slug>
+gh pr create --base main --fill
+gh pr checks --watch          # cargo check --locked && cargo build --locked + arifFlow CI
+gh pr merge --squash --delete-branch
+```
+
+**Direct push to `main` is reserved for a hotfix that cannot wait for a PR.** If a bypass still happens,
+record it as a bypass — with a local run of the exact check command as substitute evidence — and never
+as "CI green". A bypassed check did not run.
+
 ## Federation Pointers
 
 | What | Where |
