@@ -364,15 +364,14 @@ impl ActorFlowState {
             }
         }
         self.window.push_back(kind);
-        if self.window.len() > ACTOR_FQ_WINDOW {
-            if let Some(aged_out) = self.window.pop_front() {
+        if self.window.len() > ACTOR_FQ_WINDOW
+            && let Some(aged_out) = self.window.pop_front() {
                 match aged_out {
                     1 => self.execute_count = self.execute_count.saturating_sub(1),
                     2 => self.verify_count = self.verify_count.saturating_sub(1),
                     _ => {}
                 }
             }
-        }
         match kind {
             1 => {
                 self.execute_count += 1;
@@ -1400,7 +1399,7 @@ mod tests {
         for (i, st) in [(1u64, StepType::Execute), (2u64, StepType::Verify)] {
             let r = FlowReceipt::new_first(
                 "fi-008",
-                &format!("s{}", i),
+                format!("s{}", i),
                 st,
                 EpistemicLabel::Observation,
                 1_000_000,
@@ -1647,7 +1646,7 @@ mod tests {
     #[test]
     fn test_aggregate_fail_closed_on_invalid_classification() {
         let mut enf = InvariantEnforcer::default();
-        let mut reg = ClassRegistry::new();
+        let reg = ClassRegistry::new();
         // Self-declaration.
         assert!(ClassDeclaration::validate(
             "test",

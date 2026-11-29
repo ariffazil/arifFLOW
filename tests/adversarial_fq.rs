@@ -110,7 +110,7 @@ fn forged_previous_hash_is_rejected() {
 /// daemon's ingest semantics to reject replays is a production behaviour
 /// change: it needs a gated window (F13/888), not a commit.
 #[test]
-fn replayed_receipt_is_currently_accepted__known_gap() {
+fn replayed_receipt_is_currently_accepted_known_gap() {
     let mut store = ReceiptStore::new(100);
     store.push_force(receipt("agent", "s1", StepType::Execute, 10));
     let r2 = FlowReceipt::new_chained(

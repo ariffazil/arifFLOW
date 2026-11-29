@@ -67,6 +67,7 @@ fn append_line_locked(path: &str, line: &str) -> std::io::Result<()> {
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
+        .truncate(false) // lock file carries no content; never truncate or append
         .open(&lock_path)?;
     let lock_fd = lock.as_raw_fd();
     let rc = unsafe { libc::flock(lock_fd, libc::LOCK_EX) };
@@ -565,24 +566,21 @@ fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
         }
         data.extend_from_slice(&buf[..n]);
 
-        if header_len.is_none() {
-            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+        if header_len.is_none()
+            && let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
                 let h_len = pos + 4;
                 header_len = Some(h_len);
                 let headers_str = String::from_utf8_lossy(&data[..pos]);
                 for line in headers_str.lines() {
                     let line_trim = line.trim();
-                    if line_trim.to_ascii_lowercase().starts_with("content-length:") {
-                        if let Some((_, val)) = line_trim.split_once(':') {
-                            if let Ok(cl) = val.trim().parse::<usize>() {
+                    if line_trim.to_ascii_lowercase().starts_with("content-length:")
+                        && let Some((_, val)) = line_trim.split_once(':')
+                            && let Ok(cl) = val.trim().parse::<usize>() {
                                 body_expected = Some(cl);
                                 break;
                             }
-                        }
-                    }
                 }
             }
-        }
 
         if let Some(h_len) = header_len {
             let cl = body_expected.unwrap_or(0);
@@ -1443,7 +1441,7 @@ fn handle_client(
                         Err(e) => {
                             let body = serde_json::json!({
                                 "status": "invalid",
-                                "error": format!("{}", e),
+                                "error": e.to_string(),
                             })
                             .to_string();
                             format!(
@@ -1802,7 +1800,7 @@ fn handle_client(
                                                     "authenticated_caller": null,
                                                     "auth_channel": "unauthenticated_http",
                                                     "service_actor": "arifflow-daemon",
-                                                    "error": format!("{}", e),
+                                                    "error": e.to_string(),
                                                     "routed_organ": "arifFlow",
                                                 }));
                                                 let body = serde_json::json!({

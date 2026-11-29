@@ -20,7 +20,7 @@
 //! counts; execute side excludes T0Observe. The two differ exactly by the
 //! session-binding and replay guards.
 
-use crate::receipt::{FlowReceipt, RiskClass, StepType};
+use crate::receipt::{FlowReceipt, RiskClass};
 use serde::Serialize;
 use sha3::{Digest, Sha3_256};
 

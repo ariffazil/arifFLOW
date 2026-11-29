@@ -73,11 +73,10 @@ fn env_or(key: &str, fallback: &str) -> String {
 
 /// Resolve the source commit: deploy-time env wins, then the local git HEAD.
 fn resolve_repo_sha() -> String {
-    if let Ok(s) = std::env::var("ARIFLOW_REPO_SHA") {
-        if !s.trim().is_empty() {
+    if let Ok(s) = std::env::var("ARIFLOW_REPO_SHA")
+        && !s.trim().is_empty() {
             return s.trim().to_string();
         }
-    }
     let dir = std::env::var("ARIFLOW_REPO_DIR").unwrap_or_else(|_| "/root/arifFlow".to_string());
     let git = std::path::Path::new(&dir).join(".git");
     let head = match std::fs::read_to_string(git.join("HEAD")) {
@@ -94,11 +93,10 @@ fn resolve_repo_sha() -> String {
         }
         if let Ok(packed) = std::fs::read_to_string(git.join("packed-refs")) {
             for line in packed.lines() {
-                if let Some((sha, name)) = line.split_once(' ') {
-                    if name.trim() == r {
+                if let Some((sha, name)) = line.split_once(' ')
+                    && name.trim() == r {
                         return sha.trim().to_string();
                     }
-                }
             }
         }
         "UNKNOWN".to_string()

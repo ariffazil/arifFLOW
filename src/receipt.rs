@@ -1540,13 +1540,12 @@ pub fn canonical_actor_id(raw: &str) -> String {
     for _ in 0..2 {
         let mut stripped = false;
         for p in HARNESS_PREFIXES {
-            if let Some(rest) = s.strip_prefix(p) {
-                if is_agent_id(rest) {
+            if let Some(rest) = s.strip_prefix(p)
+                && is_agent_id(rest) {
                     s = rest.to_string();
                     stripped = true;
                     break;
                 }
-            }
         }
         if !stripped {
             break;

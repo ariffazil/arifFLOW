@@ -222,11 +222,10 @@ impl ClassRegistry {
         // BARE form is already declared reachable; the only reachable change is
         // Unclassified -> declared. A key whose bare form is undeclared stays
         // Unclassified.
-        if let Some((_organ, bare)) = key.split_once(':') {
-            if let Some(d) = self.declarations.get(bare) {
+        if let Some((_organ, bare)) = key.split_once(':')
+            && let Some(d) = self.declarations.get(bare) {
                 return d.class;
             }
-        }
         ActorClass::Unclassified
     }
 

@@ -104,18 +104,15 @@ fn call_arifos_tool(tool: &str, args: &Value) -> Result<Value, String> {
     // FastMCP wraps the tool payload inside `structuredContent` (or JSON text
     // inside `content[0].text`). Unwrap to the tool's dictionary so callers can
     // inspect `session_id`, `decision`, `meta.kernel_intercept`, etc.
-    if let Some(sc) = outer.get("structuredContent") {
-        if sc.is_object() {
+    if let Some(sc) = outer.get("structuredContent")
+        && sc.is_object() {
             return Ok(sc.clone());
         }
-    }
-    if let Some(text) = outer.pointer("/content/0/text").and_then(|v| v.as_str()) {
-        if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-            if parsed.is_object() {
+    if let Some(text) = outer.pointer("/content/0/text").and_then(|v| v.as_str())
+        && let Ok(parsed) = serde_json::from_str::<Value>(text)
+            && parsed.is_object() {
                 return Ok(parsed);
             }
-        }
-    }
     Ok(outer.clone())
 }
 
@@ -257,6 +254,7 @@ impl ArifOSGovernanceBridge {
     ///     local HTTP with no transport authentication. Recorded as null.
     ///   - SERVICE actor: arifFlow itself (`SERVICE_ACTOR`), which owns the
     ///     session the judge is asked under.
+    ///
     /// Authority is never minted in the name of an unverified string.
     pub fn authorize_hold_release(
         &self,
