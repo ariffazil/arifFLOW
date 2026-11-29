@@ -15,13 +15,7 @@ use arifflow::receipt::{
 };
 
 fn receipt(actor: &str, session: &str, step: StepType, cost: u64) -> FlowReceipt {
-    let mut r = FlowReceipt::new_first(
-        actor,
-        session,
-        step,
-        EpistemicLabel::Observation,
-        cost,
-    );
+    let mut r = FlowReceipt::new_first(actor, session, step, EpistemicLabel::Observation, cost);
     r.risk_class = RiskClass::T1Mutate;
     r
 }

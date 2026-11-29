@@ -1329,10 +1329,7 @@ impl FlowReceipt {
 
     /// [GRAMMAR 2026-11-22] Set arifFlow's own gate state. The legacy
     /// `floor_verdict` is derived from it, so the two can never disagree.
-    pub fn with_metabolic_gate_state(
-        mut self,
-        state: crate::grammar::MetabolicGateState,
-    ) -> Self {
+    pub fn with_metabolic_gate_state(mut self, state: crate::grammar::MetabolicGateState) -> Self {
         self.metabolic_gate_state = Some(state);
         self.floor_verdict = match state {
             crate::grammar::MetabolicGateState::Allow => FloorVerdict::Pass,
@@ -1541,11 +1538,12 @@ pub fn canonical_actor_id(raw: &str) -> String {
         let mut stripped = false;
         for p in HARNESS_PREFIXES {
             if let Some(rest) = s.strip_prefix(p)
-                && is_agent_id(rest) {
-                    s = rest.to_string();
-                    stripped = true;
-                    break;
-                }
+                && is_agent_id(rest)
+            {
+                s = rest.to_string();
+                stripped = true;
+                break;
+            }
         }
         if !stripped {
             break;
@@ -3783,11 +3781,12 @@ mod tests {
             1,
         )
         .with_witness(TriWitnessVotes::new(1.0, 0.95, 0.9).unwrap());
-        assert!(conf
-            .tri_witness_votes
-            .as_ref()
-            .unwrap()
-            .meets_f3_threshold());
+        assert!(
+            conf.tri_witness_votes
+                .as_ref()
+                .unwrap()
+                .meets_f3_threshold()
+        );
         assert_eq!(conf.human_disposition, HumanDisposition::Unknown);
     }
 }

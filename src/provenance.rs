@@ -54,7 +54,10 @@ impl ProvenanceManifest {
             formula_version: FORMULA_VERSION.to_string(),
             policy_version: env_or("ARIFLOW_POLICY_VERSION", POLICY_VERSION_DEFAULT),
             receipt_format_version: RECEIPT_FORMAT_VERSION.to_string(),
-            deployed_at: env_or("ARIFLOW_DEPLOYED_AT", &process_started_at().unwrap_or_else(|| "UNKNOWN".to_string())),
+            deployed_at: env_or(
+                "ARIFLOW_DEPLOYED_AT",
+                &process_started_at().unwrap_or_else(|| "UNKNOWN".to_string()),
+            ),
             witnessed_by: env_or("ARIFLOW_WITNESSED_BY", "self"),
         }
     }
@@ -74,9 +77,10 @@ fn env_or(key: &str, fallback: &str) -> String {
 /// Resolve the source commit: deploy-time env wins, then the local git HEAD.
 fn resolve_repo_sha() -> String {
     if let Ok(s) = std::env::var("ARIFLOW_REPO_SHA")
-        && !s.trim().is_empty() {
-            return s.trim().to_string();
-        }
+        && !s.trim().is_empty()
+    {
+        return s.trim().to_string();
+    }
     let dir = std::env::var("ARIFLOW_REPO_DIR").unwrap_or_else(|_| "/root/arifFlow".to_string());
     let git = std::path::Path::new(&dir).join(".git");
     let head = match std::fs::read_to_string(git.join("HEAD")) {
@@ -94,9 +98,10 @@ fn resolve_repo_sha() -> String {
         if let Ok(packed) = std::fs::read_to_string(git.join("packed-refs")) {
             for line in packed.lines() {
                 if let Some((sha, name)) = line.split_once(' ')
-                    && name.trim() == r {
-                        return sha.trim().to_string();
-                    }
+                    && name.trim() == r
+                {
+                    return sha.trim().to_string();
+                }
             }
         }
         "UNKNOWN".to_string()
@@ -112,7 +117,10 @@ fn resolve_repo_sha() -> String {
 fn binary_digest() -> (String, String) {
     match std::env::current_exe() {
         Ok(p) => match std::fs::read(&p) {
-            Ok(bytes) => (blake3::hash(&bytes).to_hex().to_string(), "blake3".to_string()),
+            Ok(bytes) => (
+                blake3::hash(&bytes).to_hex().to_string(),
+                "blake3".to_string(),
+            ),
             Err(_) => ("UNKNOWN".to_string(), "blake3".to_string()),
         },
         Err(_) => ("UNKNOWN".to_string(), "blake3".to_string()),

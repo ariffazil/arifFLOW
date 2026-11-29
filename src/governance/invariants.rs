@@ -330,7 +330,8 @@ impl ActorFlowState {
         // steps. A lifetime counter measures age, not current behaviour; one
         // old execute can pin an actor (and the min-gated federation) forever.
         // [Projection Correction 2026-10-28] Invariant: T0Observe ⟹ step_type ≠ Execute
-        let is_work = receipt.step_type.is_work_execution() && receipt.risk_class != RiskClass::T0Observe;
+        let is_work =
+            receipt.step_type.is_work_execution() && receipt.risk_class != RiskClass::T0Observe;
         // [P3 2026-11-22] A Verify receipt only counts toward FQ if it is a real
         // witness of work. Excluded from the numerator: session-orphan
         // self-verifies — a Verify in a session that never executed. The daemon
@@ -365,13 +366,14 @@ impl ActorFlowState {
         }
         self.window.push_back(kind);
         if self.window.len() > ACTOR_FQ_WINDOW
-            && let Some(aged_out) = self.window.pop_front() {
-                match aged_out {
-                    1 => self.execute_count = self.execute_count.saturating_sub(1),
-                    2 => self.verify_count = self.verify_count.saturating_sub(1),
-                    _ => {}
-                }
+            && let Some(aged_out) = self.window.pop_front()
+        {
+            match aged_out {
+                1 => self.execute_count = self.execute_count.saturating_sub(1),
+                2 => self.verify_count = self.verify_count.saturating_sub(1),
+                _ => {}
             }
+        }
         match kind {
             1 => {
                 self.execute_count += 1;
@@ -550,7 +552,9 @@ fn f3_hold_condition(
             ),
             format!(
                 "FQ={:.2} execute_count={} verify_count={} consecutive_without_verify={}",
-                fq_value, state.execute_count, state.verify_count,
+                fq_value,
+                state.execute_count,
+                state.verify_count,
                 state.consecutive_executes_without_verify
             ),
         ));
@@ -750,14 +754,11 @@ impl InvariantEnforcer {
         // [F-4 2026-10-25] Stamp class at REGISTRATION (first ingest) from the
         // validated registry — the receipt payload never sets it.
         let actor_class = self.class_registry.classify(&actor_id);
-        let entry = self
-            .actors
-            .entry(actor_id.clone())
-            .or_insert_with(|| {
-                let mut state = ActorFlowState::new(actor_id);
-                state.actor_class = actor_class;
-                state
-            });
+        let entry = self.actors.entry(actor_id.clone()).or_insert_with(|| {
+            let mut state = ActorFlowState::new(actor_id);
+            state.actor_class = actor_class;
+            state
+        });
         entry.ingest(receipt);
     }
 
@@ -966,9 +967,7 @@ impl InvariantEnforcer {
             // check_actor-side half of the shared-derivation fix: the same
             // f3_hold_condition() that drives enforce() answers here, so
             // /check and /enforce cannot report opposite verdicts for one actor.
-            if let Some((reason, _detail)) =
-                f3_hold_condition(actor_id, state, &self.thresholds)
-            {
+            if let Some((reason, _detail)) = f3_hold_condition(actor_id, state, &self.thresholds) {
                 return (false, reason, EnforcerAction::Hold);
             }
             if state.held {
@@ -1110,11 +1109,7 @@ impl InvariantEnforcer {
                 continue;
             }
 
-            let already = self
-                .actors
-                .get(&key)
-                .map(|s| s.held)
-                .unwrap_or(false);
+            let already = self.actors.get(&key).map(|s| s.held).unwrap_or(false);
             if already {
                 // Already held from re-derivation — keep the EARLIER timestamp
                 // (it is the true first-application time).
@@ -1130,14 +1125,11 @@ impl InvariantEnforcer {
             // [F-4 2026-10-25] The state keeps the same registration-time class
             // stamp as an ingested actor (fail-closed when undeclared).
             let shell_class = self.class_registry.classify(&key);
-            let entry = self
-                .actors
-                .entry(key)
-                .or_insert_with(|| {
-                    let mut state = ActorFlowState::new(rec.actor_id.clone());
-                    state.actor_class = shell_class;
-                    state
-                });
+            let entry = self.actors.entry(key).or_insert_with(|| {
+                let mut state = ActorFlowState::new(rec.actor_id.clone());
+                state.actor_class = shell_class;
+                state
+            });
             entry.held = true;
             entry.throttled = true;
             entry.held_since_ns = if rec.held_since_ns != 0 {
@@ -1286,7 +1278,10 @@ mod tests {
         assert_eq!(outcome.restored, vec!["live-actor".to_string()]);
         assert!(outcome.unsupported.is_empty());
         let state = enf.actors.get("live-actor").expect("actor must exist");
-        assert!(state.held, "hold must be re-applied on top of live evidence");
+        assert!(
+            state.held,
+            "hold must be re-applied on top of live evidence"
+        );
         assert_eq!(
             state.held_since_ns, 1_700_000_000_000_000_000,
             "first-application time must survive the restore"
@@ -1648,29 +1643,35 @@ mod tests {
         let mut enf = InvariantEnforcer::default();
         let reg = ClassRegistry::new();
         // Self-declaration.
-        assert!(ClassDeclaration::validate(
-            "test",
-            ActorClass::Fixture,
-            "test",
-            DeclarationSource::TestHarness
-        )
-        .is_err());
+        assert!(
+            ClassDeclaration::validate(
+                "test",
+                ActorClass::Fixture,
+                "test",
+                DeclarationSource::TestHarness
+            )
+            .is_err()
+        );
         // Empty declarer.
-        assert!(ClassDeclaration::validate(
-            "test",
-            ActorClass::Fixture,
-            "   ",
-            DeclarationSource::OperatorConfig
-        )
-        .is_err());
+        assert!(
+            ClassDeclaration::validate(
+                "test",
+                ActorClass::Fixture,
+                "   ",
+                DeclarationSource::OperatorConfig
+            )
+            .is_err()
+        );
         // Unclassified is not a declarable exemption.
-        assert!(ClassDeclaration::validate(
-            "test",
-            ActorClass::Unclassified,
-            "operator",
-            DeclarationSource::OperatorConfig
-        )
-        .is_err());
+        assert!(
+            ClassDeclaration::validate(
+                "test",
+                ActorClass::Unclassified,
+                "operator",
+                DeclarationSource::OperatorConfig
+            )
+            .is_err()
+        );
         // Caller-supplied labels are not a declaration source.
         assert!(DeclarationSource::parse("fixture").is_err());
         assert!(DeclarationSource::parse("self").is_err());

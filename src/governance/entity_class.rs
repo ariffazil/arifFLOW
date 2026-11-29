@@ -223,9 +223,10 @@ impl ClassRegistry {
         // Unclassified -> declared. A key whose bare form is undeclared stays
         // Unclassified.
         if let Some((_organ, bare)) = key.split_once(':')
-            && let Some(d) = self.declarations.get(bare) {
-                return d.class;
-            }
+            && let Some(d) = self.declarations.get(bare)
+        {
+            return d.class;
+        }
         ActorClass::Unclassified
     }
 
@@ -423,27 +424,33 @@ mod tests {
 
     #[test]
     fn empty_or_unclassifiable_declarations_are_rejected() {
-        assert!(ClassDeclaration::validate(
-            "  ",
-            ActorClass::Fixture,
-            "operator",
-            DeclarationSource::OperatorConfig
-        )
-        .is_err());
-        assert!(ClassDeclaration::validate(
-            "test",
-            ActorClass::Unclassified,
-            "operator",
-            DeclarationSource::OperatorConfig
-        )
-        .is_err());
-        assert!(ClassDeclaration::validate(
-            "test",
-            ActorClass::Fixture,
-            "   ",
-            DeclarationSource::OperatorConfig
-        )
-        .is_err());
+        assert!(
+            ClassDeclaration::validate(
+                "  ",
+                ActorClass::Fixture,
+                "operator",
+                DeclarationSource::OperatorConfig
+            )
+            .is_err()
+        );
+        assert!(
+            ClassDeclaration::validate(
+                "test",
+                ActorClass::Unclassified,
+                "operator",
+                DeclarationSource::OperatorConfig
+            )
+            .is_err()
+        );
+        assert!(
+            ClassDeclaration::validate(
+                "test",
+                ActorClass::Fixture,
+                "   ",
+                DeclarationSource::OperatorConfig
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -559,7 +566,8 @@ mod organ_prefix_normalisation_tests {
     //   B: delete the exact-match branch  => test 3 MUST fail
     use super::{ActorClass, ClassRegistry};
 
-    const YAML: &str = "human_agent:\n  - 333-agi\n  - kimi-code/FI-008\nsynthetic:\n  - auto-anon\n";
+    const YAML: &str =
+        "human_agent:\n  - 333-agi\n  - kimi-code/FI-008\nsynthetic:\n  - auto-anon\n";
 
     #[test]
     fn test_classify_strips_organ_prefix_when_bare_form_declared() {
@@ -575,7 +583,10 @@ mod organ_prefix_normalisation_tests {
     #[test]
     fn test_classify_organ_prefix_fallback_cannot_invent_a_class() {
         let reg = ClassRegistry::from_entity_classes_yaml(YAML);
-        assert_eq!(reg.classify("arifos:never-declared"), ActorClass::Unclassified);
+        assert_eq!(
+            reg.classify("arifos:never-declared"),
+            ActorClass::Unclassified
+        );
         assert_eq!(reg.classify("arifos:auto-anon"), reg.classify("auto-anon"));
     }
 
