@@ -11,18 +11,10 @@
 //! matrix, so the two can never silently diverge again.
 
 use arifflow::governance::invariants::ActorFlowState;
-use arifflow::receipt::{
-    classify_quotient, EpistemicLabel, FlowReceipt, RiskClass, StepType,
-};
+use arifflow::receipt::{EpistemicLabel, FlowReceipt, RiskClass, StepType, classify_quotient};
 
 fn rc(actor: &str, step: StepType) -> FlowReceipt {
-    let mut r = FlowReceipt::new_first(
-        actor,
-        "s1",
-        step,
-        EpistemicLabel::Observation,
-        1000,
-    );
+    let mut r = FlowReceipt::new_first(actor, "s1", step, EpistemicLabel::Observation, 1000);
     r.risk_class = RiskClass::T1Mutate;
     r
 }

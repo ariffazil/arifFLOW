@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn test_empty_actor_fails_at_builder() {
-        let err = InitClient::new("   ").err().expect("Should fail");
+        let err = InitClient::new("   ").expect_err("Should fail");
         match err {
             InitError::InvalidActor(_) => (),
             _ => panic!("Expected InvalidActor error"),
@@ -296,8 +296,7 @@ mod tests {
         let provider = env_loaded.resolve_provider(None).unwrap();
         let err = provider
             .register_tools(vec![])
-            .err()
-            .expect("Empty tools should fail");
+            .expect_err("Empty tools should fail");
         match err {
             InitError::ToolRegistrationError(_) => (),
             _ => panic!("Expected ToolRegistrationError"),

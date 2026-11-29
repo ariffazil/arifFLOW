@@ -22,7 +22,10 @@ fn t1_frame_carries_required_metadata_and_non_authoritative_flag() {
         rc("a", "s1", StepType::Verify, RiskClass::T1Mutate),
     ];
     let f = arifflow::shadow::observe(&w, 100);
-    assert!(f.non_authoritative, "shadow plane must be non-authoritative");
+    assert!(
+        f.non_authoritative,
+        "shadow plane must be non-authoritative"
+    );
     assert!(!f.rules_version.is_empty());
     assert!(!f.enforced_rules_version.is_empty());
     assert!(!f.formula_version.is_empty());
@@ -34,7 +37,10 @@ fn t1_frame_carries_required_metadata_and_non_authoritative_flag() {
     assert_eq!(f.frame_hash.len(), 64);
     assert!(!f.calculated_at_utc.is_empty());
     assert!(f.freshness_class.len() > 2);
-    assert!(f.transition_cause.contains("shadow_only_no_enforcement_effect"));
+    assert!(
+        f.transition_cause
+            .contains("shadow_only_no_enforcement_effect")
+    );
     assert!(f.release_condition.starts_with("NONE"));
     assert!(f.enforcement_effect.starts_with("NONE"));
 }
@@ -69,7 +75,13 @@ fn t3_shadow_observation_does_not_change_enforcement_state() {
 
     let before = {
         let s = enf.actors.get("a").unwrap();
-        (s.execute_count, s.verify_count, s.quotient, s.held, s.throttled)
+        (
+            s.execute_count,
+            s.verify_count,
+            s.quotient,
+            s.held,
+            s.throttled,
+        )
     };
 
     let window = vec![
@@ -82,9 +94,18 @@ fn t3_shadow_observation_does_not_change_enforcement_state() {
 
     let after = {
         let s = enf.actors.get("a").unwrap();
-        (s.execute_count, s.verify_count, s.quotient, s.held, s.throttled)
+        (
+            s.execute_count,
+            s.verify_count,
+            s.quotient,
+            s.held,
+            s.throttled,
+        )
     };
-    assert_eq!(before, after, "shadow observation must not change enforcement state");
+    assert_eq!(
+        before, after,
+        "shadow observation must not change enforcement state"
+    );
 }
 
 /// Divergence is observable on the same population: an unbound (orphan-session)
@@ -96,13 +117,22 @@ fn t4_divergence_is_observable_without_enforcement() {
         rc("a", "s2", StepType::Verify, RiskClass::T1Mutate), // no execution in s2
     ];
     let f = arifflow::shadow::observe(&w, 100);
-    assert_eq!(f.enforced_verifies, 1, "enforced rule counts the unbound verify");
-    assert_eq!(f.shadow_verifies, 0, "shadow rule excludes the unbound verify");
+    assert_eq!(
+        f.enforced_verifies, 1,
+        "enforced rule counts the unbound verify"
+    );
+    assert_eq!(
+        f.shadow_verifies, 0,
+        "shadow rule excludes the unbound verify"
+    );
     assert_eq!(f.excluded_session_orphan, 1);
     // Shadow has no eligible verify at all -> its quotient is UNDEFINED, not zero.
     assert_eq!(f.enforced_quotient, Some(1.0));
     assert_eq!(f.shadow_quotient, None);
-    assert_eq!(f.quotient_delta, None, "undefined minus defined is undefined");
+    assert_eq!(
+        f.quotient_delta, None,
+        "undefined minus defined is undefined"
+    );
 
     // And when both sides have data, the delta is reported.
     let w2 = vec![
@@ -129,7 +159,11 @@ fn t5_excluded_receipts_remain_in_the_input() {
     let f = arifflow::shadow::observe(&w, 100);
     assert_eq!(w.len(), before_len, "input must not be mutated");
     assert_eq!(f.excluded_session_orphan, 1);
-    assert_eq!(w[1].hash().len(), 64, "excluded receipt must remain hashable");
+    assert_eq!(
+        w[1].hash().len(),
+        64,
+        "excluded receipt must remain hashable"
+    );
 }
 
 /// A replayed receipt is counted once under the shadow rule.
@@ -142,7 +176,13 @@ fn t6_replay_does_not_pad_the_shadow_numerator() {
         v.clone(),
     ];
     let f = arifflow::shadow::observe(&w, 100);
-    assert_eq!(f.shadow_verifies, 1, "replay must not pad the shadow numerator");
+    assert_eq!(
+        f.shadow_verifies, 1,
+        "replay must not pad the shadow numerator"
+    );
     assert_eq!(f.excluded_duplicate, 1);
-    assert_eq!(f.enforced_verifies, 2, "enforced rule has no replay guard (that is the gap under observation)");
+    assert_eq!(
+        f.enforced_verifies, 2,
+        "enforced rule has no replay guard (that is the gap under observation)"
+    );
 }

@@ -68,7 +68,9 @@ impl MetabolicGateState {
 /// An unknown label becomes FLOW_BLOCKED (fail closed) instead of rejecting the
 /// whole receipt — one unreadable field must not destroy the evidence, but it
 /// must never widen permission either.
-pub fn deserialize_gate_state_opt<'de, D>(deserializer: D) -> Result<Option<MetabolicGateState>, D::Error>
+pub fn deserialize_gate_state_opt<'de, D>(
+    deserializer: D,
+) -> Result<Option<MetabolicGateState>, D::Error>
 where
     D: Deserializer<'de>,
 {

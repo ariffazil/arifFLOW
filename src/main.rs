@@ -25,6 +25,7 @@ use arifflow::bridge::{
     AForgeExecutorBridge, ArifOSGovernanceBridge, ExecutionRequest, release_authorized,
 };
 use arifflow::channel::ChannelMode;
+use arifflow::governance::HoldRecord;
 use arifflow::governance::Vault999Sealer;
 use arifflow::governance::entity_class::ClassRegistry;
 use arifflow::governance::invariants::{InvariantEnforcer, federation_fq_aggregate};
@@ -32,7 +33,6 @@ use arifflow::receipt::{
     ExplanationClass, FLOW_CODE_EXPLANATION_CLASS_INELIGIBLE, FLOW_INVARIANT_EXPLANATION_CLASS,
     FlowReceipt, ReceiptStore, StepType,
 };
-use arifflow::governance::HoldRecord;
 use arifflow::scheduler::{FlowNode, SuperStepScheduler, TopologyKind, VerdictClass};
 use arifflow::vector::{Dimension, Epistemology, IndependenceMonitor, VectorStore};
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,7 @@ fn append_line_locked(path: &str, line: &str) -> std::io::Result<()> {
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
+        .truncate(false) // lock file carries no content; never truncate or append
         .open(&lock_path)?;
     let lock_fd = lock.as_raw_fd();
     let rc = unsafe { libc::flock(lock_fd, libc::LOCK_EX) };
@@ -487,9 +488,7 @@ fn persist_hold_ledger(enf: &InvariantEnforcer) {
         "hold_count": snapshot.len(),
         "holds": snapshot,
     });
-    match std::fs::write(&tmp, payload.to_string())
-        .and_then(|_| std::fs::rename(&tmp, &path))
-    {
+    match std::fs::write(&tmp, payload.to_string()).and_then(|_| std::fs::rename(&tmp, &path)) {
         Ok(_) => {}
         Err(e) => {
             eprintln!(
@@ -505,7 +504,9 @@ fn load_hold_ledger() -> Vec<HoldRecord> {
     let path = hold_ledger_path();
     match std::fs::read_to_string(&path) {
         Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
-            Ok(v) => match serde_json::from_value::<Vec<HoldRecord>>(v.get("holds").cloned().unwrap_or_default().clone()) {
+            Ok(v) => match serde_json::from_value::<Vec<HoldRecord>>(
+                v.get("holds").cloned().unwrap_or_default().clone(),
+            ) {
                 Ok(records) => records,
                 Err(e) => {
                     eprintln!("[arifFlow] WARN: hold ledger malformed at {}: {}", path, e);
@@ -513,7 +514,10 @@ fn load_hold_ledger() -> Vec<HoldRecord> {
                 }
             },
             Err(e) => {
-                eprintln!("[arifFlow] WARN: hold ledger unparseable at {}: {}", path, e);
+                eprintln!(
+                    "[arifFlow] WARN: hold ledger unparseable at {}: {}",
+                    path, e
+                );
                 Vec::new()
             }
         },
@@ -565,21 +569,22 @@ fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
         }
         data.extend_from_slice(&buf[..n]);
 
-        if header_len.is_none() {
-            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-                let h_len = pos + 4;
-                header_len = Some(h_len);
-                let headers_str = String::from_utf8_lossy(&data[..pos]);
-                for line in headers_str.lines() {
-                    let line_trim = line.trim();
-                    if line_trim.to_ascii_lowercase().starts_with("content-length:") {
-                        if let Some((_, val)) = line_trim.split_once(':') {
-                            if let Ok(cl) = val.trim().parse::<usize>() {
-                                body_expected = Some(cl);
-                                break;
-                            }
-                        }
-                    }
+        if header_len.is_none()
+            && let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let h_len = pos + 4;
+            header_len = Some(h_len);
+            let headers_str = String::from_utf8_lossy(&data[..pos]);
+            for line in headers_str.lines() {
+                let line_trim = line.trim();
+                if line_trim
+                    .to_ascii_lowercase()
+                    .starts_with("content-length:")
+                    && let Some((_, val)) = line_trim.split_once(':')
+                    && let Ok(cl) = val.trim().parse::<usize>()
+                {
+                    body_expected = Some(cl);
+                    break;
                 }
             }
         }
@@ -616,172 +621,171 @@ fn handle_client(
     };
     let request = String::from_utf8_lossy(&req_bytes);
     let response = if request.starts_with("GET /health") {
-                let store = receipt_store.lock().unwrap();
-                let enf = enforcer.lock().unwrap();
-                let mut vs = vector_store.lock().unwrap();
-                let mut indep = independence.lock().unwrap();
-                vs.tick();
-                let fq = store.flow_quotient(100);
+        let store = receipt_store.lock().unwrap();
+        let enf = enforcer.lock().unwrap();
+        let mut vs = vector_store.lock().unwrap();
+        let mut indep = independence.lock().unwrap();
+        vs.tick();
+        let fq = store.flow_quotient(100);
 
-                // Minimum-Gated Harmonic Mean (Tugas 2.2 / Gate 2) — computed
-                // by the shared governance function (the ONE place this
-                // constitutional aggregate lives). 2026-10-23 F13 YES: the
-                // aggregate must not be scored by declared test fixtures. Raw
-                // per-actor data stays visible.
-                //
-                // [F-4 2026-10-25] Fixture exclusion is by validated CLASS
-                // stamped at registration (config/entity_classes.yaml
-                // declarations), never by a name deny-list — a name is
-                // caller-supplied and therefore spoofable. No validated
-                // classification → the actor COUNTS (fail-closed).
-                let fed_quotient: Option<f64> =
-                    federation_fq_aggregate(&enf.actors).or(fq.quotient);
+        // Minimum-Gated Harmonic Mean (Tugas 2.2 / Gate 2) — computed
+        // by the shared governance function (the ONE place this
+        // constitutional aggregate lives). 2026-10-23 F13 YES: the
+        // aggregate must not be scored by declared test fixtures. Raw
+        // per-actor data stays visible.
+        //
+        // [F-4 2026-10-25] Fixture exclusion is by validated CLASS
+        // stamped at registration (config/entity_classes.yaml
+        // declarations), never by a name deny-list — a name is
+        // caller-supplied and therefore spoofable. No validated
+        // classification → the actor COUNTS (fail-closed).
+        let fed_quotient: Option<f64> = federation_fq_aggregate(&enf.actors).or(fq.quotient);
 
-                // Inject live FQ into the vector engine (MEASURE·LIVE)
-                vs.inject_fq(fed_quotient);
-                indep.record(&vs);
-                let restricted: Vec<serde_json::Value> = enf
-                    .restricted_actors()
-                    .iter()
-                    .map(|(id, action, reason)| {
-                        serde_json::json!({
-                            "actor": id,
-                            "action": format!("{:?}", action),
-                            "reason": reason,
-                        })
-                    })
-                    .collect();
-                // Diagnosis-first reporting (2026-08-14): scalar FQ is deprecated as a
-                // sovereign-facing health indicator. Concentration is harder to game.
-                let total_steps = fq.execute_count + fq.verify_count;
-                let diagnosis = if total_steps == 0 {
+        // Inject live FQ into the vector engine (MEASURE·LIVE)
+        vs.inject_fq(fed_quotient);
+        indep.record(&vs);
+        let restricted: Vec<serde_json::Value> = enf
+            .restricted_actors()
+            .iter()
+            .map(|(id, action, reason)| {
+                serde_json::json!({
+                    "actor": id,
+                    "action": format!("{:?}", action),
+                    "reason": reason,
+                })
+            })
+            .collect();
+        // Diagnosis-first reporting (2026-08-14): scalar FQ is deprecated as a
+        // sovereign-facing health indicator. Concentration is harder to game.
+        let total_steps = fq.execute_count + fq.verify_count;
+        let diagnosis = if total_steps == 0 {
+            "UNMEASURED"
+        } else {
+            let verify_pct = fq.verify_count as f64 / total_steps as f64 * 100.0;
+            if verify_pct > 80.0 {
+                "VERIFICATION DOMINANCE"
+            } else if verify_pct < 20.0 {
+                "EXECUTION DOMINANCE"
+            } else {
+                "BALANCED"
+            }
+        };
+        // ── FQ VECTOR (2026-08-14): per-actor breakdown ──
+        // The scalar masks per-actor pathology (e.g. one actor stuck at 0.0
+        // while automated heartbeats inflate the global verify count).
+        // per_actor exposes the vector so diagnosis is actor-specific.
+        // [2026-10-26 DUAL_POLICY_FLOOR_DRIFT] Hoist the binding floor so the
+        // reported `fq_required` matches what check_actor/enforce gate on.
+        let stuck_floor = enf.thresholds.stuck_threshold;
+        let per_actor: BTreeMap<String, serde_json::Value> = enf
+            .actors
+            .iter()
+            .map(|(id, state)| {
+                let total = state.execute_count + state.verify_count;
+                let verify_pct = if total > 0 {
+                    state.verify_count as f64 / total as f64 * 100.0
+                } else {
+                    0.0
+                };
+                let actor_dx = if total == 0 {
                     "UNMEASURED"
+                } else if verify_pct > 80.0 {
+                    "VERIFICATION DOMINANCE"
+                } else if verify_pct < 20.0 && state.execute_count > 0 {
+                    "EXECUTION DOMINANCE"
                 } else {
-                    let verify_pct = fq.verify_count as f64 / total_steps as f64 * 100.0;
-                    if verify_pct > 80.0 {
-                        "VERIFICATION DOMINANCE"
-                    } else if verify_pct < 20.0 {
-                        "EXECUTION DOMINANCE"
-                    } else {
-                        "BALANCED"
-                    }
+                    "BALANCED"
                 };
-                // ── FQ VECTOR (2026-08-14): per-actor breakdown ──
-                // The scalar masks per-actor pathology (e.g. one actor stuck at 0.0
-                // while automated heartbeats inflate the global verify count).
-                // per_actor exposes the vector so diagnosis is actor-specific.
-                // [2026-10-26 DUAL_POLICY_FLOOR_DRIFT] Hoist the binding floor so the
-                // reported `fq_required` matches what check_actor/enforce gate on.
-                let stuck_floor = enf.thresholds.stuck_threshold;
-                let per_actor: BTreeMap<String, serde_json::Value> = enf
-                    .actors
-                    .iter()
-                    .map(|(id, state)| {
-                        let total = state.execute_count + state.verify_count;
-                        let verify_pct = if total > 0 {
-                            state.verify_count as f64 / total as f64 * 100.0
-                        } else {
-                            0.0
-                        };
-                        let actor_dx = if total == 0 {
-                            "UNMEASURED"
-                        } else if verify_pct > 80.0 {
-                            "VERIFICATION DOMINANCE"
-                        } else if verify_pct < 20.0 && state.execute_count > 0 {
-                            "EXECUTION DOMINANCE"
-                        } else {
-                            "BALANCED"
-                        };
-                        (
-                            id.clone(),
-                            serde_json::json!({
-                                "execute": state.execute_count,
-                                "verify": state.verify_count,
-                                "mechanical_verify_count": state.mechanical_verify_count,
-                                "quotient": state.quotient,
-                                "verdict": format!("{}", state.verdict),
-                                "diagnosis": actor_dx,
-                                // [F-4 2026-10-25] Classification stamped at
-                                // registration — visible so an excluded
-                                // fixture is auditable, not invisible.
-                                "class": state.actor_class,
-                                "held": state.held,
-                                "throttled": state.throttled,
-                                "consecutive_exec_no_verify": state.consecutive_executes_without_verify,
-                                "risk_class": state.last_risk_class.code(),
-                                // Effective gate = max(risk-class floor, stuck_threshold).
-                                // Reporting the bare risk floor told operators a T0 actor
-                                // needed 0.1 while /check actually demanded 0.50.
-                                "fq_required": state
-                                    .last_risk_class
-                                    .fq_required()
-                                    .max(stuck_floor),
-                                "fq_required_risk_class": state.last_risk_class.fq_required(),
-                                // [P3 2026-11-22] verifies excluded from the FQ numerator
-                                "excluded_verify_count": state.excluded_verify_count,
-                                // [SEMANTIC 2026-11-22] the definitional split, published:
-                                // numerator and denominator are filtered by different criteria.
-                                "t0_execute_count": state.t0_execute_count,
-                                "t0_verify_count": state.t0_verify_count,
-                                "quotient_all_steps": if state.execute_count + state.t0_execute_count == 0 {
-                                    serde_json::Value::Null
-                                } else {
-                                    serde_json::json!((state.verify_count as f64)
-                                        / (state.execute_count + state.t0_execute_count) as f64)
-                                },
-                            }),
-                        )
-                    })
-                    .collect();
-                let actors_tracked = per_actor.len();
-
-                // UTC stamp of process start. Derived, not stored: Instant is monotonic and
-                // has no epoch, so subtract uptime from wall-clock now.
-                let window_start_utc = {
-                    let elapsed = chrono::Duration::from_std(start_time.elapsed())
-                        .unwrap_or_else(|_| chrono::Duration::zero());
-                    (chrono::Utc::now() - elapsed).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-                };
-
-                // ── QG.V0.3 VECTOR (2026-08-14, spec §4): full vector state ──
-                let vector_state = vs.vector_state();
-                let vector_rank = (vs.rank() * 1000.0).round() / 1000.0;
-                let constellation = vs.constellation();
-                let primary_pathology = vs
-                    .primary_pathology()
-                    .map(|d| d.failure().to_string())
-                    .unwrap_or_else(|| "NONE".to_string());
-                // [2026-11-19, FI-003] Name the driver, not just the label:
-                // the failure-mode NAME (e.g. COHERENCE_FRACTURE) does not say
-                // which dimension drove it, and readers kept inferring a
-                // per-actor flow fracture. Additive field only.
-                let driving_pathology = vs.driving_pathology().map(|(d, raw, h)| {
+                (
+                    id.clone(),
                     serde_json::json!({
-                        "dimension": d.code(),
-                        "raw_value": (raw * 10000.0).round() / 10000.0,
-                        "health": (h * 1000.0).round() / 1000.0,
-                    })
-                });
-                // RED-010: gate the headline diagnosis on G calibration — the
-                // constitutional alarm name is not emitted while G is uncalibrated.
-                let diagnosis_label = if primary_pathology == "GOVERNANCE_COLLAPSE" {
-                    "HEURISTIC_ADVISORY".to_string()
-                } else {
-                    primary_pathology.clone()
-                };
-                let collapse_pairs: Vec<serde_json::Value> = indep
-                    .collapse_pairs()
-                    .iter()
-                    .map(|(a, b, r)| {
-                        serde_json::json!({
-                            "dim_a": a.code(),
-                            "dim_b": b.code(),
-                            "pearson": (r * 100.0).round() / 100.0,
-                        })
-                    })
-                    .collect();
+                        "execute": state.execute_count,
+                        "verify": state.verify_count,
+                        "mechanical_verify_count": state.mechanical_verify_count,
+                        "quotient": state.quotient,
+                        "verdict": format!("{}", state.verdict),
+                        "diagnosis": actor_dx,
+                        // [F-4 2026-10-25] Classification stamped at
+                        // registration — visible so an excluded
+                        // fixture is auditable, not invisible.
+                        "class": state.actor_class,
+                        "held": state.held,
+                        "throttled": state.throttled,
+                        "consecutive_exec_no_verify": state.consecutive_executes_without_verify,
+                        "risk_class": state.last_risk_class.code(),
+                        // Effective gate = max(risk-class floor, stuck_threshold).
+                        // Reporting the bare risk floor told operators a T0 actor
+                        // needed 0.1 while /check actually demanded 0.50.
+                        "fq_required": state
+                            .last_risk_class
+                            .fq_required()
+                            .max(stuck_floor),
+                        "fq_required_risk_class": state.last_risk_class.fq_required(),
+                        // [P3 2026-11-22] verifies excluded from the FQ numerator
+                        "excluded_verify_count": state.excluded_verify_count,
+                        // [SEMANTIC 2026-11-22] the definitional split, published:
+                        // numerator and denominator are filtered by different criteria.
+                        "t0_execute_count": state.t0_execute_count,
+                        "t0_verify_count": state.t0_verify_count,
+                        "quotient_all_steps": if state.execute_count + state.t0_execute_count == 0 {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::json!((state.verify_count as f64)
+                                / (state.execute_count + state.t0_execute_count) as f64)
+                        },
+                    }),
+                )
+            })
+            .collect();
+        let actors_tracked = per_actor.len();
 
-                let body = serde_json::json!({
+        // UTC stamp of process start. Derived, not stored: Instant is monotonic and
+        // has no epoch, so subtract uptime from wall-clock now.
+        let window_start_utc = {
+            let elapsed = chrono::Duration::from_std(start_time.elapsed())
+                .unwrap_or_else(|_| chrono::Duration::zero());
+            (chrono::Utc::now() - elapsed).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+
+        // ── QG.V0.3 VECTOR (2026-08-14, spec §4): full vector state ──
+        let vector_state = vs.vector_state();
+        let vector_rank = (vs.rank() * 1000.0).round() / 1000.0;
+        let constellation = vs.constellation();
+        let primary_pathology = vs
+            .primary_pathology()
+            .map(|d| d.failure().to_string())
+            .unwrap_or_else(|| "NONE".to_string());
+        // [2026-11-19, FI-003] Name the driver, not just the label:
+        // the failure-mode NAME (e.g. COHERENCE_FRACTURE) does not say
+        // which dimension drove it, and readers kept inferring a
+        // per-actor flow fracture. Additive field only.
+        let driving_pathology = vs.driving_pathology().map(|(d, raw, h)| {
+            serde_json::json!({
+                "dimension": d.code(),
+                "raw_value": (raw * 10000.0).round() / 10000.0,
+                "health": (h * 1000.0).round() / 1000.0,
+            })
+        });
+        // RED-010: gate the headline diagnosis on G calibration — the
+        // constitutional alarm name is not emitted while G is uncalibrated.
+        let diagnosis_label = if primary_pathology == "GOVERNANCE_COLLAPSE" {
+            "HEURISTIC_ADVISORY".to_string()
+        } else {
+            primary_pathology.clone()
+        };
+        let collapse_pairs: Vec<serde_json::Value> = indep
+            .collapse_pairs()
+            .iter()
+            .map(|(a, b, r)| {
+                serde_json::json!({
+                    "dim_a": a.code(),
+                    "dim_b": b.code(),
+                    "pearson": (r * 100.0).round() / 100.0,
+                })
+            })
+            .collect();
+
+        let body = serde_json::json!({
                     "status": "ok-v3-vector",
                     // ── [SHADOW 2026-11-22] NON-AUTHORITATIVE observation plane ──
                     // Read-only projection of the NEXT rule set over the SAME population and
@@ -883,38 +887,36 @@ fn handle_client(
                     "uptime_ms": start_time.elapsed().as_millis() as u64,
                 })
                 .to_string();
-                http_ok(&body)
-            } else if request.starts_with("POST /fq_g") {
-                // RG-9 / FQ_G (2026-09-13): institutional metabolism rate —
-                // measured LAST. Read-only, full-ledger distributions.
-                match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
-                    "/var/lib/arifflow/receipts.jsonl",
-                )) {
-                    Err(e) => http_bad_request(
-                        &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
-                    ),
-                    Ok(ledger) => http_ok(
-                        &serde_json::to_string(&arifflow::lineage_query::fq_graph(&ledger))
-                            .unwrap_or_else(|_| "{}".into()),
-                    ),
-                }
-            } else if request.starts_with("POST /consequences") {
-                // RG-7 (2026-09-13): consequence records — read-only.
-                match extract_body(&request) {
-                    None => http_bad_request(
-                        &serde_json::json!({"status": "invalid", "error": "empty body"})
-                            .to_string(),
-                    ),
-                    Some(raw_json) => match serde_json::from_str::<serde_json::Value>(
-                        raw_json.trim(),
-                    ) {
-                        Err(e) => http_bad_request(
-                            &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
-                                .to_string(),
-                        ),
-                        Ok(req) => {
-                            let before = req.get("before_receipt_id").and_then(|v| v.as_str());
-                            match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
+        http_ok(&body)
+    } else if request.starts_with("POST /fq_g") {
+        // RG-9 / FQ_G (2026-09-13): institutional metabolism rate —
+        // measured LAST. Read-only, full-ledger distributions.
+        match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
+            "/var/lib/arifflow/receipts.jsonl",
+        )) {
+            Err(e) => http_bad_request(
+                &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)})
+                    .to_string(),
+            ),
+            Ok(ledger) => http_ok(
+                &serde_json::to_string(&arifflow::lineage_query::fq_graph(&ledger))
+                    .unwrap_or_else(|_| "{}".into()),
+            ),
+        }
+    } else if request.starts_with("POST /consequences") {
+        // RG-7 (2026-09-13): consequence records — read-only.
+        match extract_body(&request) {
+            None => http_bad_request(
+                &serde_json::json!({"status": "invalid", "error": "empty body"}).to_string(),
+            ),
+            Some(raw_json) => match serde_json::from_str::<serde_json::Value>(raw_json.trim()) {
+                Err(e) => http_bad_request(
+                    &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
+                        .to_string(),
+                ),
+                Ok(req) => {
+                    let before = req.get("before_receipt_id").and_then(|v| v.as_str());
+                    match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
                                 "/var/lib/arifflow/receipts.jsonl",
                             )) {
                                 Err(e) => http_bad_request(
@@ -935,26 +937,23 @@ fn handle_client(
                                     ),
                                 },
                             }
-                        }
-                    },
                 }
-            } else if request.starts_with("POST /scar_policies") {
-                // RG-5 (2026-09-13): scar-bound policy query — read-only.
-                match extract_body(&request) {
-                    None => http_bad_request(
-                        &serde_json::json!({"status": "invalid", "error": "empty body"})
-                            .to_string(),
-                    ),
-                    Some(raw_json) => match serde_json::from_str::<serde_json::Value>(
-                        raw_json.trim(),
-                    ) {
-                        Err(e) => http_bad_request(
-                            &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
-                                .to_string(),
-                        ),
-                        Ok(req) => {
-                            let before = req.get("before_receipt_id").and_then(|v| v.as_str());
-                            match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
+            },
+        }
+    } else if request.starts_with("POST /scar_policies") {
+        // RG-5 (2026-09-13): scar-bound policy query — read-only.
+        match extract_body(&request) {
+            None => http_bad_request(
+                &serde_json::json!({"status": "invalid", "error": "empty body"}).to_string(),
+            ),
+            Some(raw_json) => match serde_json::from_str::<serde_json::Value>(raw_json.trim()) {
+                Err(e) => http_bad_request(
+                    &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
+                        .to_string(),
+                ),
+                Ok(req) => {
+                    let before = req.get("before_receipt_id").and_then(|v| v.as_str());
+                    match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
                                 "/var/lib/arifflow/receipts.jsonl",
                             )) {
                                 Err(e) => http_bad_request(
@@ -975,27 +974,24 @@ fn handle_client(
                                     ),
                                 },
                             }
-                        }
-                    },
                 }
-            } else if request.starts_with("POST /gov_events") {
-                // RG-4 (2026-09-13): governance-event query — read-only.
-                // Body: {} or {"before_receipt_id": "..."} for time travel.
-                match extract_body(&request) {
-                    None => http_bad_request(
-                        &serde_json::json!({"status": "invalid", "error": "empty body"})
-                            .to_string(),
-                    ),
-                    Some(raw_json) => match serde_json::from_str::<serde_json::Value>(
-                        raw_json.trim(),
-                    ) {
-                        Err(e) => http_bad_request(
-                            &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
-                                .to_string(),
-                        ),
-                        Ok(req) => {
-                            let before = req.get("before_receipt_id").and_then(|v| v.as_str());
-                            match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
+            },
+        }
+    } else if request.starts_with("POST /gov_events") {
+        // RG-4 (2026-09-13): governance-event query — read-only.
+        // Body: {} or {"before_receipt_id": "..."} for time travel.
+        match extract_body(&request) {
+            None => http_bad_request(
+                &serde_json::json!({"status": "invalid", "error": "empty body"}).to_string(),
+            ),
+            Some(raw_json) => match serde_json::from_str::<serde_json::Value>(raw_json.trim()) {
+                Err(e) => http_bad_request(
+                    &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
+                        .to_string(),
+                ),
+                Ok(req) => {
+                    let before = req.get("before_receipt_id").and_then(|v| v.as_str());
+                    match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
                                 "/var/lib/arifflow/receipts.jsonl",
                             )) {
                                 Err(e) => http_bad_request(
@@ -1016,28 +1012,25 @@ fn handle_client(
                                     ),
                                 },
                             }
-                        }
-                    },
                 }
-            } else if request.starts_with("POST /lineage") {
-                // SEQ-N (2026-09-13): belief-lineage query surface — read-only.
-                // Body: {"receipt_id": "...", "before_receipt_id": "..."?}
-                match extract_body(&request) {
-                    None => http_bad_request(
-                        &serde_json::json!({"status": "invalid", "error": "empty body"})
-                            .to_string(),
-                    ),
-                    Some(raw_json) => match serde_json::from_str::<serde_json::Value>(
-                        raw_json.trim(),
-                    ) {
-                        Err(e) => http_bad_request(
-                            &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
-                                .to_string(),
-                        ),
-                        Ok(req) => {
-                            let target = req.get("receipt_id").and_then(|v| v.as_str());
-                            let before = req.get("before_receipt_id").and_then(|v| v.as_str());
-                            match target {
+            },
+        }
+    } else if request.starts_with("POST /lineage") {
+        // SEQ-N (2026-09-13): belief-lineage query surface — read-only.
+        // Body: {"receipt_id": "...", "before_receipt_id": "..."?}
+        match extract_body(&request) {
+            None => http_bad_request(
+                &serde_json::json!({"status": "invalid", "error": "empty body"}).to_string(),
+            ),
+            Some(raw_json) => match serde_json::from_str::<serde_json::Value>(raw_json.trim()) {
+                Err(e) => http_bad_request(
+                    &serde_json::json!({"status": "invalid", "error": format!("{}", e)})
+                        .to_string(),
+                ),
+                Ok(req) => {
+                    let target = req.get("receipt_id").and_then(|v| v.as_str());
+                    let before = req.get("before_receipt_id").and_then(|v| v.as_str());
+                    match target {
                                 None => http_bad_request(
                                     &serde_json::json!({"status": "invalid", "error": "receipt_id is required"}).to_string(),
                                 ),
@@ -1061,133 +1054,129 @@ fn handle_client(
                                     }
                                 }
                             }
-                        }
-                    },
                 }
-            } else if request.starts_with("POST /ingest") {
-                match extract_body(&request) {
-                    Some(raw_json) => match arifflow::grammar::witness_gate(raw_json.trim())
-                    .and_then(|_| {
-                        serde_json::from_str::<FlowReceipt>(raw_json.trim()).map_err(|e| e.to_string())
-                    })
-                {
-                        Ok(mut receipt) => {
-                            // ── [GRAMMAR 2026-11-22] Daemon-side grammar enforcement ──
-                            // arifFlow's own gate state is authoritative when present;
-                            // the legacy floor_verdict is DERIVED from it, so a caller
-                            // cannot write arifOS's constitutional verdict into the
-                            // metabolism ledger.
-                            receipt.normalise_gate_state();
-                            // ── P1 (2026-10-15): server-side actor-id canonicalization ──
-                            // RG-PH pattern: daemon normalizes identity, client values
-                            // never trusted. Folds spelling shards (333-AGI/333-agi/
-                            // opencode/333-AGI → 333-agi) so per-actor FQ is computed
-                            // on one key. Subsystem lanes stay distinct.
-                            receipt.actor_id = arifflow::receipt::canonical_actor_id(&receipt.actor_id);
-                            // ── P2/P3 (2026-10-15): derived parentage + mechanical
-                            // self-verify stamping, from the daemon's own session
-                            // tracking. Linkage substrate today: parent_receipt_ids
-                            // 0.3%, previous_receipt_hash 0.0% — the pair signal
-                            // Arif's loop doctrine needs does not exist yet. This
-                            // creates it going forward (measure-first: stamped and
-                            // exposed; FQ math unchanged in v1).
-                            {
-                                let mut tracker = session_tracker.lock().unwrap();
-                                let key = receipt.session_id.clone();
-                                // CUMULATIVE per-session Execute history. Read BEFORE
-                                // the parentage block below, and evaluated even when the
-                                // session is brand new (tracker miss → seen_execute
-                                // false). That is the whole point: `balance-verify-*`
-                                // used a FRESH session id with zero Execute receipts,
-                                // so a rule nested under `if let Some(last)` would skip
-                                // it entirely. First live run of this rule caught that
-                                // exact bug — the orphan probe ingested clean.
-                                let seen_execute = tracker
-                                    .get(&key)
-                                    .map(|l| l.seen_execute)
-                                    .unwrap_or(false);
-                                if let Some(last) = tracker.get(&key) {
-                                    // P2: derived sequence-parent within session
-                                    if receipt.parent_receipt_ids.is_empty() {
-                                        receipt.parent_receipt_ids = vec![last.receipt_id.clone()];
-                                    }
-                                }
-
-                                // P3: session-orphan detection (REVISED 2026-10-20).
-                                //
-                                // The previous rule was: Verify by the same actor
-                                // ≤1s after that actor's Execute, at cost_ns==0.
-                                // That measures "was the PREVIOUS step an Execute",
-                                // not "was anything executed" — and A-FORGE's
-                                // forwardLegacyReceipt() emits exactly that shape
-                                // legitimately (Execute, then a paired Verify,
-                                // same session, both cost_ns:0, reason
-                                // "post-execution observation"). On 2026-10-20 that
-                                // refused 21 real A-FORGE receipts plus 333-agi and
-                                // governance-drift-batch: a constitutional gate
-                                // blocking a healthy organ.
-                                //
-                                // The revised test is cumulative and semantic: has
-                                // THIS SESSION ever carried an Execute?
-                                //   - balance-verify-* (22 forged receipts, 2026-10-19)
-                                //     never did -> refused. Still caught.
-                                //   - A-FORGE always does -> allowed. No longer misfiring.
-                                //
-                                // Evaluated OUTSIDE the parentage `if let`, so a
-                                // first-ever receipt in a fresh session is judged
-                                // rather than skipped.
-                                if receipt.step_type == StepType::Verify && !seen_execute {
-                                    receipt.mechanical_self_verify = true;
-                                    eprintln!(
-                                        "[arifFlow] SESSION-ORPHAN VERIFY: session '{}' has no Execute — receipt {} cannot CLEAR a hold (excluded from the FQ numerator since P3 2026-11-22 — counted in excluded_verify_count)",
-                                        key,
-                                        receipt.receipt_id
-                                    );
-                                }
-                                tracker.insert(
-                                    key,
-                                    SessionLastReceipt {
-                                        receipt_id: receipt.receipt_id.to_string(),
-                                        actor_id: receipt.actor_id.clone(),
-                                        step_type: receipt.step_type.clone(),
-                                        created_at_ns: receipt
-                                            .created_at
-                                            .timestamp_nanos_opt()
-                                            .unwrap_or(0),
-                                        seen_execute: seen_execute
-                                            || receipt.step_type == StepType::Execute,
-                                    },
-                                );
-                                // bounded memory: hard reset past 100k sessions
-                                if tracker.len() > 100_000 {
-                                    tracker.clear();
-                                    eprintln!(
-                                        "[arifFlow] session tracker cap reached (100k) — cleared"
-                                    );
+            },
+        }
+    } else if request.starts_with("POST /ingest") {
+        match extract_body(&request) {
+            Some(raw_json) => {
+                match arifflow::grammar::witness_gate(raw_json.trim()).and_then(|_| {
+                    serde_json::from_str::<FlowReceipt>(raw_json.trim()).map_err(|e| e.to_string())
+                }) {
+                    Ok(mut receipt) => {
+                        // ── [GRAMMAR 2026-11-22] Daemon-side grammar enforcement ──
+                        // arifFlow's own gate state is authoritative when present;
+                        // the legacy floor_verdict is DERIVED from it, so a caller
+                        // cannot write arifOS's constitutional verdict into the
+                        // metabolism ledger.
+                        receipt.normalise_gate_state();
+                        // ── P1 (2026-10-15): server-side actor-id canonicalization ──
+                        // RG-PH pattern: daemon normalizes identity, client values
+                        // never trusted. Folds spelling shards (333-AGI/333-agi/
+                        // opencode/333-AGI → 333-agi) so per-actor FQ is computed
+                        // on one key. Subsystem lanes stay distinct.
+                        receipt.actor_id = arifflow::receipt::canonical_actor_id(&receipt.actor_id);
+                        // ── P2/P3 (2026-10-15): derived parentage + mechanical
+                        // self-verify stamping, from the daemon's own session
+                        // tracking. Linkage substrate today: parent_receipt_ids
+                        // 0.3%, previous_receipt_hash 0.0% — the pair signal
+                        // Arif's loop doctrine needs does not exist yet. This
+                        // creates it going forward (measure-first: stamped and
+                        // exposed; FQ math unchanged in v1).
+                        {
+                            let mut tracker = session_tracker.lock().unwrap();
+                            let key = receipt.session_id.clone();
+                            // CUMULATIVE per-session Execute history. Read BEFORE
+                            // the parentage block below, and evaluated even when the
+                            // session is brand new (tracker miss → seen_execute
+                            // false). That is the whole point: `balance-verify-*`
+                            // used a FRESH session id with zero Execute receipts,
+                            // so a rule nested under `if let Some(last)` would skip
+                            // it entirely. First live run of this rule caught that
+                            // exact bug — the orphan probe ingested clean.
+                            let seen_execute =
+                                tracker.get(&key).map(|l| l.seen_execute).unwrap_or(false);
+                            if let Some(last) = tracker.get(&key) {
+                                // P2: derived sequence-parent within session
+                                if receipt.parent_receipt_ids.is_empty() {
+                                    receipt.parent_receipt_ids = vec![last.receipt_id.clone()];
                                 }
                             }
-                            // ── CM-1 (2026-09-19): explanatory-class gate (F2 + F3) ──
-                            // Receipt-validation point. arifFlow does not classify the
-                            // claim (claim_kernel owns that verdict, on disk at
-                            // /root/AAA/lib/claim_kernel/claim_kernel.py) — it refuses to
-                            // transmit an execution-class receipt whose declared class
-                            // cannot justify a mutation. Refusal is a flow-plane
-                            // violation, reported with the named code and never stored.
-                            let gate = receipt.explanation_gate();
-                            if gate.is_refused() {
-                                let mut enf = enforcer.lock().unwrap();
-                                let check = enf.note_explanation_refusal(&receipt, &gate);
-                                drop(enf);
+
+                            // P3: session-orphan detection (REVISED 2026-10-20).
+                            //
+                            // The previous rule was: Verify by the same actor
+                            // ≤1s after that actor's Execute, at cost_ns==0.
+                            // That measures "was the PREVIOUS step an Execute",
+                            // not "was anything executed" — and A-FORGE's
+                            // forwardLegacyReceipt() emits exactly that shape
+                            // legitimately (Execute, then a paired Verify,
+                            // same session, both cost_ns:0, reason
+                            // "post-execution observation"). On 2026-10-20 that
+                            // refused 21 real A-FORGE receipts plus 333-agi and
+                            // governance-drift-batch: a constitutional gate
+                            // blocking a healthy organ.
+                            //
+                            // The revised test is cumulative and semantic: has
+                            // THIS SESSION ever carried an Execute?
+                            //   - balance-verify-* (22 forged receipts, 2026-10-19)
+                            //     never did -> refused. Still caught.
+                            //   - A-FORGE always does -> allowed. No longer misfiring.
+                            //
+                            // Evaluated OUTSIDE the parentage `if let`, so a
+                            // first-ever receipt in a fresh session is judged
+                            // rather than skipped.
+                            if receipt.step_type == StepType::Verify && !seen_execute {
+                                receipt.mechanical_self_verify = true;
                                 eprintln!(
-                                    "[arifFlow] EXPLANATION-CLASS REFUSAL {} receipt={} actor={} class={}",
-                                    FLOW_CODE_EXPLANATION_CLASS_INELIGIBLE,
-                                    receipt.receipt_id,
-                                    receipt.actor_id,
-                                    gate.explanation_class
-                                        .map(|c| c.code())
-                                        .unwrap_or("UNKNOWN")
+                                    "[arifFlow] SESSION-ORPHAN VERIFY: session '{}' has no Execute — receipt {} cannot CLEAR a hold (excluded from the FQ numerator since P3 2026-11-22 — counted in excluded_verify_count)",
+                                    key, receipt.receipt_id
                                 );
-                                let body = serde_json::json!({
+                            }
+                            tracker.insert(
+                                key,
+                                SessionLastReceipt {
+                                    receipt_id: receipt.receipt_id.to_string(),
+                                    actor_id: receipt.actor_id.clone(),
+                                    step_type: receipt.step_type.clone(),
+                                    created_at_ns: receipt
+                                        .created_at
+                                        .timestamp_nanos_opt()
+                                        .unwrap_or(0),
+                                    seen_execute: seen_execute
+                                        || receipt.step_type == StepType::Execute,
+                                },
+                            );
+                            // bounded memory: hard reset past 100k sessions
+                            if tracker.len() > 100_000 {
+                                tracker.clear();
+                                eprintln!(
+                                    "[arifFlow] session tracker cap reached (100k) — cleared"
+                                );
+                            }
+                        }
+                        // ── CM-1 (2026-09-19): explanatory-class gate (F2 + F3) ──
+                        // Receipt-validation point. arifFlow does not classify the
+                        // claim (claim_kernel owns that verdict, on disk at
+                        // /root/AAA/lib/claim_kernel/claim_kernel.py) — it refuses to
+                        // transmit an execution-class receipt whose declared class
+                        // cannot justify a mutation. Refusal is a flow-plane
+                        // violation, reported with the named code and never stored.
+                        let gate = receipt.explanation_gate();
+                        if gate.is_refused() {
+                            let mut enf = enforcer.lock().unwrap();
+                            let check = enf.note_explanation_refusal(&receipt, &gate);
+                            drop(enf);
+                            eprintln!(
+                                "[arifFlow] EXPLANATION-CLASS REFUSAL {} receipt={} actor={} class={}",
+                                FLOW_CODE_EXPLANATION_CLASS_INELIGIBLE,
+                                receipt.receipt_id,
+                                receipt.actor_id,
+                                gate.explanation_class
+                                    .map(|c| c.code())
+                                    .unwrap_or("UNKNOWN")
+                            );
+                            let body = serde_json::json!({
                                     "status": "refused",
                                     "refused": true,
                                     "code": FLOW_CODE_EXPLANATION_CLASS_INELIGIBLE,
@@ -1209,92 +1198,92 @@ fn handle_client(
                                     },
                                 })
                                 .to_string();
-                                let response = format!(
+                            let response = format!(
                                     "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                     body.len(), body
                                 ).into_bytes();
-                                let _ = stream.write_all(&response);
-                                return;
-                            }
-                            // RG-PH (2026-09-13): daemon stamps the canonical
-                            // JCS body hash server-side — client-supplied values
-                            // are recomputed, never trusted. Fail-soft on
-                            // schema-discipline violations (e.g. u64 > 2^53).
-                            match receipt.compute_jcs_body_hash() {
-                                Ok(h) => receipt.jcs_body_hash = Some(h),
-                                Err(e) => eprintln!(
-                                    "[arifFlow] WARN: jcs stamp failed for {}: {} \
+                            let _ = stream.write_all(&response);
+                            return;
+                        }
+                        // RG-PH (2026-09-13): daemon stamps the canonical
+                        // JCS body hash server-side — client-supplied values
+                        // are recomputed, never trusted. Fail-soft on
+                        // schema-discipline violations (e.g. u64 > 2^53).
+                        match receipt.compute_jcs_body_hash() {
+                            Ok(h) => receipt.jcs_body_hash = Some(h),
+                            Err(e) => eprintln!(
+                                "[arifFlow] WARN: jcs stamp failed for {}: {} \
                                      (receipt stored unhashed)",
-                                    receipt.receipt_id, e
-                                ),
-                            }
-                            let mut store = receipt_store.lock().unwrap();
-                            let mut enf = enforcer.lock().unwrap();
-                            // [FIX 2] 2026-08-10: chain-aware ingest — rejects receipts with
-                            // malformed previous_receipt_hash. Accepts new chain starts (no hash)
-                            // and receipts whose previous hash matches an existing stored receipt.
-                            // Multi-session safe: different sessions can coexist.
-                            match store.push_chain_aware(receipt.clone()) {
-                                Ok(_) => {
-                                    // [FIX 4] 2026-08-10: daemon-side receipt persistence.
-                                    // Append receipt as JSON line to durable file storage.
-                                    // Uses a shared mutex to serialize writes across threads.
-                                    let _lock = persist_mutex.lock().unwrap();
-                                    if let Ok(mut file) = OpenOptions::new()
-                                        .create(true)
-                                        .append(true)
-                                        .open(persist_path)
-                                        && let Ok(line) = serde_json::to_string(&receipt)
-                                    {
-                                        let _ = writeln!(file, "{}", line);
-                                    }
-                                    // FIX 4 (audit 2026-08-10): chain-validation log line.
-                                    eprintln!(
-                                        "[arifFlow] Receipt {} ingested with chain validation",
-                                        receipt.receipt_id
-                                    );
+                                receipt.receipt_id, e
+                            ),
+                        }
+                        let mut store = receipt_store.lock().unwrap();
+                        let mut enf = enforcer.lock().unwrap();
+                        // [FIX 2] 2026-08-10: chain-aware ingest — rejects receipts with
+                        // malformed previous_receipt_hash. Accepts new chain starts (no hash)
+                        // and receipts whose previous hash matches an existing stored receipt.
+                        // Multi-session safe: different sessions can coexist.
+                        match store.push_chain_aware(receipt.clone()) {
+                            Ok(_) => {
+                                // [FIX 4] 2026-08-10: daemon-side receipt persistence.
+                                // Append receipt as JSON line to durable file storage.
+                                // Uses a shared mutex to serialize writes across threads.
+                                let _lock = persist_mutex.lock().unwrap();
+                                if let Ok(mut file) = OpenOptions::new()
+                                    .create(true)
+                                    .append(true)
+                                    .open(persist_path)
+                                    && let Ok(line) = serde_json::to_string(&receipt)
+                                {
+                                    let _ = writeln!(file, "{}", line);
                                 }
-                                Err(chain_err) => {
-                                    eprintln!(
-                                        "[arifFlow] Chain-aware reject for receipt {}: {}",
-                                        receipt.receipt_id, chain_err
-                                    );
-                                    let body = serde_json::json!({
-                                        "status": "chain_invalid",
-                                        "error": chain_err,
-                                    })
-                                    .to_string();
-                                    let response = format!(
+                                // FIX 4 (audit 2026-08-10): chain-validation log line.
+                                eprintln!(
+                                    "[arifFlow] Receipt {} ingested with chain validation",
+                                    receipt.receipt_id
+                                );
+                            }
+                            Err(chain_err) => {
+                                eprintln!(
+                                    "[arifFlow] Chain-aware reject for receipt {}: {}",
+                                    receipt.receipt_id, chain_err
+                                );
+                                let body = serde_json::json!({
+                                    "status": "chain_invalid",
+                                    "error": chain_err,
+                                })
+                                .to_string();
+                                let response = format!(
                                         "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                         body.len(), body
                                     ).into_bytes();
-                                    let _ = stream.write_all(&response);
-                                    return;
-                                }
+                                let _ = stream.write_all(&response);
+                                return;
                             }
-                            // F5: Receipts are sealed to VAULT999 for canonical witness trail.
-                            // Receipt's SHA3-256 hash becomes the seal checkpoint, producing a
-                            // tamper-evident hash chain appended to VAULT999/arifflow_sealed.jsonl.
-                            // Failures here are logged but do not fail /ingest (in-memory primary).
-                            if let Ok(mut sealer) = vault_sealer.lock() {
-                                let checkpoint: [u8; 32] = match hex::decode(receipt.hash()) {
-                                    Ok(bytes) if bytes.len() == 32 => {
-                                        let mut arr = [0u8; 32];
-                                        arr.copy_from_slice(&bytes);
-                                        arr
-                                    }
-                                    _ => [0u8; 32],
-                                };
-                                match sealer.seal(checkpoint) {
-                                    Ok(seal_receipt) => {
-                                        // RG-2 lineage-aware seal entry:
-                                        // Carry the receipt body hash, parent edges,
-                                        // and genesis anchor into the sealed record.
-                                        // This allows LineageResolver to reconstruct
-                                        // lineage from sealed evidence alone, without
-                                        // needing the original receipt body.
-                                        let body_hash = hex::encode(checkpoint);
-                                        let line = serde_json::json!({
+                        }
+                        // F5: Receipts are sealed to VAULT999 for canonical witness trail.
+                        // Receipt's SHA3-256 hash becomes the seal checkpoint, producing a
+                        // tamper-evident hash chain appended to VAULT999/arifflow_sealed.jsonl.
+                        // Failures here are logged but do not fail /ingest (in-memory primary).
+                        if let Ok(mut sealer) = vault_sealer.lock() {
+                            let checkpoint: [u8; 32] = match hex::decode(receipt.hash()) {
+                                Ok(bytes) if bytes.len() == 32 => {
+                                    let mut arr = [0u8; 32];
+                                    arr.copy_from_slice(&bytes);
+                                    arr
+                                }
+                                _ => [0u8; 32],
+                            };
+                            match sealer.seal(checkpoint) {
+                                Ok(seal_receipt) => {
+                                    // RG-2 lineage-aware seal entry:
+                                    // Carry the receipt body hash, parent edges,
+                                    // and genesis anchor into the sealed record.
+                                    // This allows LineageResolver to reconstruct
+                                    // lineage from sealed evidence alone, without
+                                    // needing the original receipt body.
+                                    let body_hash = hex::encode(checkpoint);
+                                    let line = serde_json::json!({
                                             "vault_entry_id": seal_receipt.vault_entry_id,
                                             "chain_position": seal_receipt.chain_position,
                                             "prev_hash": hex::encode(seal_receipt.prev_hash),
@@ -1306,237 +1295,236 @@ fn handle_client(
                                             "routed_organ": receipt.routed_organ,
                                         })
                                         .to_string();
-                                        if let Err(e) = append_line_locked(&vault_log_path(), &line) {
-                                            eprintln!(
-                                                "[arifFlow] WARN: VAULT999 log unwritable at {}: {} — seal kept in-memory",
-                                                vault_log_path(), e
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
+                                    if let Err(e) = append_line_locked(&vault_log_path(), &line) {
                                         eprintln!(
-                                            "[arifFlow] WARN: VAULT999 seal failed: {} — ingest continues in-memory",
+                                            "[arifFlow] WARN: VAULT999 log unwritable at {}: {} — seal kept in-memory",
+                                            vault_log_path(),
                                             e
                                         );
                                     }
                                 }
-                            }
-                            // Ingest into invariant enforcer
-                            enf.ingest(&receipt);
-                            // [AUTO-RELEASE 2026-09-25 FI-008 — F13 directive "scan what
-                            // hold is breaking the flow"] The hold protocol (AGENTS.md
-                            // §Invariant Enforcement) defines the release condition as
-                            // "after verification receipt" — but no lane ever called
-                            // POST /release, so `held` was a one-way ratchet: measured at
-                            // scan time hold_count=35,812 vs cycle_count=3,569, with
-                            // healthy actors locked (333-agi FQ=1.92 HELD) while a
-                            // genuinely STUCK actor (qwen-code FQ=0.4) sailed unheld.
-                            // A Verify receipt now clears the hold itself — the loop the
-                            // protocol always specified. enf.ingest() already resets the
-                            // consecutive-counter on Verify, so this adds ONLY the
-                            // held/throttled flag clear. POST /release remains for manual
-                            // and future SCT-gated governance (deferred to F13, 2026-08-10 note).
-                            if receipt.step_type == StepType::Verify {
-                                let was_held = enf
-                                    .actors
-                                    .get(&receipt.actor_id)
-                                    .map(|s| s.held || s.throttled)
-                                    .unwrap_or(false);
-                                // [F13 2026-10-20 — AUTO-RELEASE GAP CLOSED]
-                                // The loop above is legitimate evidence and stays. What
-                                // is closed is the variant the organ itself detects as
-                                // NOT evidence: mechanical_self_verify — a Verify by the
-                                // same actor ≤1 s after its own Execute at cost_ns==0.
-                                // That is transport coupling (a client emitting a paired
-                                // receipt), not verification work. Letting it clear a
-                                // hold means "I checked my own work" can be manufactured
-                                // by assertion, which is exactly what a hold records the
-                                // ABSENCE of.
-                                //
-                                // Deliberately NOT routed through arifOS here: a genuine
-                                // Verify receipt IS the protocol's evidence, and arifOS
-                                // currently returns HOLD for these actors (measured), which
-                                // would re-create the one-way ratchet AUTO-RELEASE was
-                                // added to fix (35,812 holds at scan time). The gate here
-                                // is evidence-quality, not authority.
-                                // [F13 2026-10-20 — AUTO-RELEASE GAP CLOSED]
-                                // The loop above is legitimate evidence and stays. What
-                                // is closed is the variant the organ itself detects as
-                                // NOT evidence: a Verify whose SESSION never executed
-                                // anything (session-orphan). Nothing was run, so nothing
-                                // can have been verified. Timing and cost_ns are no
-                                // longer part of the test — see the detector note, where
-                                // the old ≤1s rule is shown to misfire on A-FORGE's
-                                // legitimate paired receipts.
-                                //
-                                // Deliberately NOT routed through arifOS here: a genuine
-                                // Verify receipt IS the protocol's evidence, and arifOS
-                                // currently returns HOLD for these actors (measured), which
-                                // would re-create the one-way ratchet AUTO-RELEASE was
-                                // added to fix (35,812 holds at scan time). The gate here
-                                // is evidence-quality, not authority.
-                                if receipt.mechanical_self_verify {
+                                Err(e) => {
                                     eprintln!(
-                                        "[arifFlow] AUTO-RELEASE REFUSED: {} hold NOT cleared — session-orphan Verify receipt {} (session never executed)",
-                                        receipt.actor_id, receipt.receipt_id
-                                    );
-                                    append_release_audit(&serde_json::json!({
-                                        "surface": "arifFlow:7073/ingest",
-                                        "decision": "REFUSED",
-                                        "reason": "session_orphan_verify_not_evidence",
-                                        "target_actor": receipt.actor_id,
-                                        "receipt_id": receipt.receipt_id.to_string(),
-                                        "routed_organ": "arifFlow",
-                                    }));
-                                } else if was_held {
-                                    enf.release_hold(&receipt.actor_id);
-                                    // [F13 2026-10-20] A release is a verdict change —
-                                    // it must reach the durable ledger immediately or a
-                                    // restart would resurrect the hold.
-                                    persist_hold_ledger(&enf);
-                                    append_release_audit(&serde_json::json!({
-                                        "surface": "arifFlow:7073/ingest",
-                                        "decision": "RELEASED",
-                                        "reason": "verify_receipt",
-                                        "target_actor": receipt.actor_id,
-                                        "receipt_id": receipt.receipt_id.to_string(),
-                                        "routed_organ": "arifFlow",
-                                    }));
-                                    eprintln!(
-                                        "[arifFlow] AUTO-RELEASE: hold cleared for {} on Verify receipt {}",
-                                        receipt.actor_id, receipt.receipt_id
+                                        "[arifFlow] WARN: VAULT999 seal failed: {} — ingest continues in-memory",
+                                        e
                                     );
                                 }
                             }
-                            let fq = store.flow_quotient(20);
-                            let body = serde_json::json!({
-                                "status": "ingested",
-                                "actor": receipt.actor_id,
-                                "step_type": format!("{}", receipt.step_type),
-                                "receipt_id": receipt.receipt_id.to_string(),
-                                "jcs_body_hash": receipt.jcs_body_hash,
-                                "fq": {
-                                    "quotient": fq.quotient,
-                                    "verdict": format!("{}", fq.verdict),
-                                    "execute_count": fq.execute_count,
-                                    "verify_count": fq.verify_count,
-                                },
-                                "provenance": {
-                                    "formula_version": receipt.formula_version,
-                                    "formula_hash": receipt.formula_hash,
-                                    "witness_organs": receipt.witness_organs,
-                                },
-                                // CM-1: the gate's decision is reported whether
-                                // the class was absent (LEGACY_UNTAGGED), eligible,
-                                // or not applicable — omission stays observable.
-                                "explanation_gate": {
-                                    "outcome": gate.outcome_code,
-                                    "class": gate.explanation_class.map(|c| c.code()),
-                                    "schema": gate.schema,
-                                    "code": gate.code,
-                                },
-                                "receipts": store.len(),
-                            })
-                            .to_string();
-                            http_ok(&body)
                         }
-                        Err(e) => {
-                            let body = serde_json::json!({
-                                "status": "invalid",
-                                "error": format!("{}", e),
-                            })
-                            .to_string();
-                            format!(
+                        // Ingest into invariant enforcer
+                        enf.ingest(&receipt);
+                        // [AUTO-RELEASE 2026-09-25 FI-008 — F13 directive "scan what
+                        // hold is breaking the flow"] The hold protocol (AGENTS.md
+                        // §Invariant Enforcement) defines the release condition as
+                        // "after verification receipt" — but no lane ever called
+                        // POST /release, so `held` was a one-way ratchet: measured at
+                        // scan time hold_count=35,812 vs cycle_count=3,569, with
+                        // healthy actors locked (333-agi FQ=1.92 HELD) while a
+                        // genuinely STUCK actor (qwen-code FQ=0.4) sailed unheld.
+                        // A Verify receipt now clears the hold itself — the loop the
+                        // protocol always specified. enf.ingest() already resets the
+                        // consecutive-counter on Verify, so this adds ONLY the
+                        // held/throttled flag clear. POST /release remains for manual
+                        // and future SCT-gated governance (deferred to F13, 2026-08-10 note).
+                        if receipt.step_type == StepType::Verify {
+                            let was_held = enf
+                                .actors
+                                .get(&receipt.actor_id)
+                                .map(|s| s.held || s.throttled)
+                                .unwrap_or(false);
+                            // [F13 2026-10-20 — AUTO-RELEASE GAP CLOSED]
+                            // The loop above is legitimate evidence and stays. What
+                            // is closed is the variant the organ itself detects as
+                            // NOT evidence: mechanical_self_verify — a Verify by the
+                            // same actor ≤1 s after its own Execute at cost_ns==0.
+                            // That is transport coupling (a client emitting a paired
+                            // receipt), not verification work. Letting it clear a
+                            // hold means "I checked my own work" can be manufactured
+                            // by assertion, which is exactly what a hold records the
+                            // ABSENCE of.
+                            //
+                            // Deliberately NOT routed through arifOS here: a genuine
+                            // Verify receipt IS the protocol's evidence, and arifOS
+                            // currently returns HOLD for these actors (measured), which
+                            // would re-create the one-way ratchet AUTO-RELEASE was
+                            // added to fix (35,812 holds at scan time). The gate here
+                            // is evidence-quality, not authority.
+                            // [F13 2026-10-20 — AUTO-RELEASE GAP CLOSED]
+                            // The loop above is legitimate evidence and stays. What
+                            // is closed is the variant the organ itself detects as
+                            // NOT evidence: a Verify whose SESSION never executed
+                            // anything (session-orphan). Nothing was run, so nothing
+                            // can have been verified. Timing and cost_ns are no
+                            // longer part of the test — see the detector note, where
+                            // the old ≤1s rule is shown to misfire on A-FORGE's
+                            // legitimate paired receipts.
+                            //
+                            // Deliberately NOT routed through arifOS here: a genuine
+                            // Verify receipt IS the protocol's evidence, and arifOS
+                            // currently returns HOLD for these actors (measured), which
+                            // would re-create the one-way ratchet AUTO-RELEASE was
+                            // added to fix (35,812 holds at scan time). The gate here
+                            // is evidence-quality, not authority.
+                            if receipt.mechanical_self_verify {
+                                eprintln!(
+                                    "[arifFlow] AUTO-RELEASE REFUSED: {} hold NOT cleared — session-orphan Verify receipt {} (session never executed)",
+                                    receipt.actor_id, receipt.receipt_id
+                                );
+                                append_release_audit(&serde_json::json!({
+                                    "surface": "arifFlow:7073/ingest",
+                                    "decision": "REFUSED",
+                                    "reason": "session_orphan_verify_not_evidence",
+                                    "target_actor": receipt.actor_id,
+                                    "receipt_id": receipt.receipt_id.to_string(),
+                                    "routed_organ": "arifFlow",
+                                }));
+                            } else if was_held {
+                                enf.release_hold(&receipt.actor_id);
+                                // [F13 2026-10-20] A release is a verdict change —
+                                // it must reach the durable ledger immediately or a
+                                // restart would resurrect the hold.
+                                persist_hold_ledger(&enf);
+                                append_release_audit(&serde_json::json!({
+                                    "surface": "arifFlow:7073/ingest",
+                                    "decision": "RELEASED",
+                                    "reason": "verify_receipt",
+                                    "target_actor": receipt.actor_id,
+                                    "receipt_id": receipt.receipt_id.to_string(),
+                                    "routed_organ": "arifFlow",
+                                }));
+                                eprintln!(
+                                    "[arifFlow] AUTO-RELEASE: hold cleared for {} on Verify receipt {}",
+                                    receipt.actor_id, receipt.receipt_id
+                                );
+                            }
+                        }
+                        let fq = store.flow_quotient(20);
+                        let body = serde_json::json!({
+                            "status": "ingested",
+                            "actor": receipt.actor_id,
+                            "step_type": format!("{}", receipt.step_type),
+                            "receipt_id": receipt.receipt_id.to_string(),
+                            "jcs_body_hash": receipt.jcs_body_hash,
+                            "fq": {
+                                "quotient": fq.quotient,
+                                "verdict": format!("{}", fq.verdict),
+                                "execute_count": fq.execute_count,
+                                "verify_count": fq.verify_count,
+                            },
+                            "provenance": {
+                                "formula_version": receipt.formula_version,
+                                "formula_hash": receipt.formula_hash,
+                                "witness_organs": receipt.witness_organs,
+                            },
+                            // CM-1: the gate's decision is reported whether
+                            // the class was absent (LEGACY_UNTAGGED), eligible,
+                            // or not applicable — omission stays observable.
+                            "explanation_gate": {
+                                "outcome": gate.outcome_code,
+                                "class": gate.explanation_class.map(|c| c.code()),
+                                "schema": gate.schema,
+                                "code": gate.code,
+                            },
+                            "receipts": store.len(),
+                        })
+                        .to_string();
+                        http_ok(&body)
+                    }
+                    Err(e) => {
+                        let body = serde_json::json!({
+                            "status": "invalid",
+                            "error": e.to_string(),
+                        })
+                        .to_string();
+                        format!(
                                 "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                 body.len(), body
                             ).into_bytes()
-                        }
-                    },
-                    None => {
-                        let body = r#"{"status":"error","message":"Empty body"}"#;
-                        format!(
+                    }
+                }
+            }
+            None => {
+                let body = r#"{"status":"error","message":"Empty body"}"#;
+                format!(
                             "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(), body
                         ).into_bytes()
-                    }
+            }
+        }
+    } else if request.starts_with("POST /vector") {
+        // ── QG.V0.3 VECTOR INGEST (spec §2.1, §9) ──
+        // External organs push their dimension readings (G, J, W³, C_dark,
+        // ΔS, Ω₀). Each reading MUST declare its four-part epistemology
+        // contract. FQ is injected live from receipts — not accepted here.
+        match extract_body(&request) {
+            Some(raw_json) => {
+                #[derive(Deserialize)]
+                struct VectorReading {
+                    dimension: String,
+                    value: f64,
+                    epistemology: Option<String>,
+                    method_id: Option<String>,
+                    producer: Option<String>,
+                    /// FEEL anchor present (WITNESS/MEASURE backing claim)
+                    anchored: Option<bool>,
                 }
-            } else if request.starts_with("POST /vector") {
-                // ── QG.V0.3 VECTOR INGEST (spec §2.1, §9) ──
-                // External organs push their dimension readings (G, J, W³, C_dark,
-                // ΔS, Ω₀). Each reading MUST declare its four-part epistemology
-                // contract. FQ is injected live from receipts — not accepted here.
-                match extract_body(&request) {
-                    Some(raw_json) => {
-                        #[derive(Deserialize)]
-                        struct VectorReading {
-                            dimension: String,
-                            value: f64,
-                            epistemology: Option<String>,
-                            method_id: Option<String>,
-                            producer: Option<String>,
-                            /// FEEL anchor present (WITNESS/MEASURE backing claim)
-                            anchored: Option<bool>,
-                        }
-                        match serde_json::from_str::<VectorReading>(raw_json.trim()) {
-                            Ok(reading) => {
-                                let mut vs = vector_store.lock().unwrap();
-                                let mut indep = independence.lock().unwrap();
-                                vs.tick();
-                                // Map dimension code → Dimension
-                                let dim = match reading.dimension.as_str() {
-                                    "g" | "G" => Dimension::G,
-                                    "j" | "J" => Dimension::J,
-                                    "w3" | "W3" | "w3_consensus" => Dimension::W3,
-                                    "c_dark" | "cdark" | "C_dark" => Dimension::CDark,
-                                    "ds" | "dS" | "ΔS" | "delta_s" => Dimension::DS,
-                                    "omega" | "omega0" | "Ω0" | "Ω₀" | "Omega0" => {
-                                        Dimension::Omega0
-                                    }
-                                    "fq" | "FQ" => {
-                                        let body = serde_json::json!({
+                match serde_json::from_str::<VectorReading>(raw_json.trim()) {
+                    Ok(reading) => {
+                        let mut vs = vector_store.lock().unwrap();
+                        let mut indep = independence.lock().unwrap();
+                        vs.tick();
+                        // Map dimension code → Dimension
+                        let dim = match reading.dimension.as_str() {
+                            "g" | "G" => Dimension::G,
+                            "j" | "J" => Dimension::J,
+                            "w3" | "W3" | "w3_consensus" => Dimension::W3,
+                            "c_dark" | "cdark" | "C_dark" => Dimension::CDark,
+                            "ds" | "dS" | "ΔS" | "delta_s" => Dimension::DS,
+                            "omega" | "omega0" | "Ω0" | "Ω₀" | "Omega0" => Dimension::Omega0,
+                            "fq" | "FQ" => {
+                                let body = serde_json::json!({
                                             "status": "rejected",
                                             "error": "FQ is injected live from receipts (MEASURE·LIVE). Do not POST it.",
                                         })
                                         .to_string();
-                                        let response = format!(
+                                let response = format!(
                                             "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                             body.len(), body
                                         ).into_bytes();
-                                        let _ = stream.write_all(&response);
-                                        return;
-                                    }
-                                    other => {
-                                        let body = serde_json::json!({
-                                            "status": "rejected",
-                                            "error": format!("Unknown dimension: {}", other),
-                                            "valid": ["g","j","w3","c_dark","ds","omega"],
-                                        })
-                                        .to_string();
-                                        let response = format!(
-                                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                            body.len(), body
-                                        ).into_bytes();
-                                        let _ = stream.write_all(&response);
-                                        return;
-                                    }
-                                };
-                                // Declared or default epistemology per spec §1 table
-                                let ep = match reading.epistemology.as_deref() {
-                                    Some("MEASURE") | Some("measure") => Epistemology::Measure,
-                                    Some("WITNESS") | Some("witness") => Epistemology::Witness,
-                                    Some("FEEL") | Some("feel") => Epistemology::Feel,
-                                    Some("LIVE") | Some("live") => Epistemology::Live,
-                                    _ => dim.default_epistemology(),
-                                };
-                                let method_id = reading.method_id.unwrap_or_else(|| {
-                                    dim.default_epistemology().code().to_string()
-                                });
-                                let producer =
-                                    reading.producer.unwrap_or_else(|| "external".to_string());
-                                let anchored = reading.anchored.unwrap_or(false);
-                                vs.ingest(dim, reading.value, ep, &method_id, &producer, anchored);
-                                indep.record(&vs);
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                            other => {
                                 let body = serde_json::json!({
+                                    "status": "rejected",
+                                    "error": format!("Unknown dimension: {}", other),
+                                    "valid": ["g","j","w3","c_dark","ds","omega"],
+                                })
+                                .to_string();
+                                let response = format!(
+                                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                            body.len(), body
+                                        ).into_bytes();
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                        };
+                        // Declared or default epistemology per spec §1 table
+                        let ep = match reading.epistemology.as_deref() {
+                            Some("MEASURE") | Some("measure") => Epistemology::Measure,
+                            Some("WITNESS") | Some("witness") => Epistemology::Witness,
+                            Some("FEEL") | Some("feel") => Epistemology::Feel,
+                            Some("LIVE") | Some("live") => Epistemology::Live,
+                            _ => dim.default_epistemology(),
+                        };
+                        let method_id = reading
+                            .method_id
+                            .unwrap_or_else(|| dim.default_epistemology().code().to_string());
+                        let producer = reading.producer.unwrap_or_else(|| "external".to_string());
+                        let anchored = reading.anchored.unwrap_or(false);
+                        vs.ingest(dim, reading.value, ep, &method_id, &producer, anchored);
+                        indep.record(&vs);
+                        let body = serde_json::json!({
                                     "status": "ingested",
                                     "dimension": dim.code(),
                                     "value": reading.value,
@@ -1546,294 +1534,284 @@ fn handle_client(
                                     "vector": vs.vector_state().get(dim.code()).cloned().unwrap_or(serde_json::Value::Null),
                                 })
                                 .to_string();
-                                http_ok(&body)
-                            }
-                            Err(e) => {
-                                let body = serde_json::json!({
+                        http_ok(&body)
+                    }
+                    Err(e) => {
+                        let body = serde_json::json!({
                                     "status": "invalid",
                                     "error": format!("{}", e),
                                     "example": {"dimension":"g","value":0.85,"epistemology":"WITNESS","method_id":"forge_evaluate","producer":"A-FORGE","anchored":true},
                                 })
                                 .to_string();
-                                format!(
+                        format!(
                                     "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                     body.len(), body
                                 ).into_bytes()
-                            }
-                        }
                     }
-                    None => {
-                        let body = r#"{"status":"error","message":"Empty body"}"#;
-                        format!(
+                }
+            }
+            None => {
+                let body = r#"{"status":"error","message":"Empty body"}"#;
+                format!(
                             "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(), body
                         ).into_bytes()
-                    }
+            }
+        }
+    } else if request.starts_with("POST /check") {
+        // ── INVARIANT GATE: Check if actor is allowed to execute ──
+        match extract_body(&request) {
+            Some(raw_json) => {
+                #[derive(Deserialize)]
+                struct CheckRequest {
+                    actor_id: String,
+                    // CM-1 (2026-09-19, additive): optional explanatory class of
+                    // the intended action. Requests that omit it behave exactly
+                    // as before. Source of the vocabulary: claim_kernel at
+                    // /root/AAA/lib/claim_kernel/claim_kernel.py.
+                    #[serde(default)]
+                    explanation_class: Option<ExplanationClass>,
+                    #[serde(default)]
+                    explanation_schema: Option<String>,
                 }
-            } else if request.starts_with("POST /check") {
-                // ── INVARIANT GATE: Check if actor is allowed to execute ──
-                match extract_body(&request) {
-                    Some(raw_json) => {
-                        #[derive(Deserialize)]
-                        struct CheckRequest {
-                            actor_id: String,
-                            // CM-1 (2026-09-19, additive): optional explanatory class of
-                            // the intended action. Requests that omit it behave exactly
-                            // as before. Source of the vocabulary: claim_kernel at
-                            // /root/AAA/lib/claim_kernel/claim_kernel.py.
-                            #[serde(default)]
-                            explanation_class: Option<ExplanationClass>,
-                            #[serde(default)]
-                            explanation_schema: Option<String>,
-                        }
-                        match serde_json::from_str::<CheckRequest>(raw_json.trim()) {
-                            Ok(req) => {
-                                // CM-1: request-time refusal. A declared class that
-                                // cannot justify a mutation is refused BEFORE the
-                                // execute, mirroring the /ingest receipt check. This is
-                                // still an observation about a transmitted class — the
-                                // claim itself is never classified here.
-                                if let Some(class) = req.explanation_class
-                                    && !class.is_action_eligible()
-                                {
-                                    let body = serde_json::json!({
-                                        "actor": req.actor_id,
-                                        "allowed": false,
-                                        "action": "Hold",
-                                        "code": FLOW_CODE_EXPLANATION_CLASS_INELIGIBLE,
-                                        "violation": "flow-plane",
-                                        "invariant": FLOW_INVARIANT_EXPLANATION_CLASS,
-                                        "verdict_owner": "claim_kernel",
-                                        "explanation_class": class.code(),
-                                        "explanation_schema": req.explanation_schema,
-                                        "reason": format!(
-                                            "{} is not action-eligible — refused before execute; \
-                                             MEASURED | MECHANISM | PATTERN may justify a mutation",
-                                            class
-                                        ),
-                                    })
-                                    .to_string();
-                                    let response = format!(
+                match serde_json::from_str::<CheckRequest>(raw_json.trim()) {
+                    Ok(req) => {
+                        // CM-1: request-time refusal. A declared class that
+                        // cannot justify a mutation is refused BEFORE the
+                        // execute, mirroring the /ingest receipt check. This is
+                        // still an observation about a transmitted class — the
+                        // claim itself is never classified here.
+                        if let Some(class) = req.explanation_class
+                            && !class.is_action_eligible()
+                        {
+                            let body = serde_json::json!({
+                                "actor": req.actor_id,
+                                "allowed": false,
+                                "action": "Hold",
+                                "code": FLOW_CODE_EXPLANATION_CLASS_INELIGIBLE,
+                                "violation": "flow-plane",
+                                "invariant": FLOW_INVARIANT_EXPLANATION_CLASS,
+                                "verdict_owner": "claim_kernel",
+                                "explanation_class": class.code(),
+                                "explanation_schema": req.explanation_schema,
+                                "reason": format!(
+                                    "{} is not action-eligible — refused before execute; \
+                                     MEASURED | MECHANISM | PATTERN may justify a mutation",
+                                    class
+                                ),
+                            })
+                            .to_string();
+                            let response = format!(
                                         "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                         body.len(), body
                                     ).into_bytes();
-                                    let _ = stream.write_all(&response);
-                                    return;
-                                }
-                                let enf = enforcer.lock().unwrap();
-                                let (allowed, reason, action) = enf.check_actor(&req.actor_id);
-                                // [WS2 2026-11-22] Three grammars, three owners.
-                                //   metabolic_gate_state  — arifFlow's own (ALLOW / FLOW_BLOCKED / ...)
-                                //   constitutional_verdict — arifOS only (SEAL/HOLD/SABAR/VOID), never here
-                                //   observed_diagnosis    — FLOWING / COHERENCE_FRACTURE / ...
-                                // `action` is retained (deprecated) so existing consumers
-                                // do not break on this release.
-                                let gate_state =
-                                    arifflow::grammar::MetabolicGateState::from_action(&format!("{:?}", action));
-                                let body = serde_json::json!({
-                                    "actor": req.actor_id,
-                                    "allowed": allowed,
-                                    "reason": reason,
-                                    "gate_state": gate_state.as_str(),
-                                    "action": format!("{:?}", action),
-                                    "action_deprecated": true,
-                                    "grammar": arifflow::grammar::grammar_manifest(),
-                                    "explanation_class": req.explanation_class.map(|c| c.code()),
-                                });
-                                if allowed {
-                                    http_ok(&body.to_string())
-                                } else {
-                                    let body_str = body.to_string();
-                                    format!(
+                            let _ = stream.write_all(&response);
+                            return;
+                        }
+                        let enf = enforcer.lock().unwrap();
+                        let (allowed, reason, action) = enf.check_actor(&req.actor_id);
+                        // [WS2 2026-11-22] Three grammars, three owners.
+                        //   metabolic_gate_state  — arifFlow's own (ALLOW / FLOW_BLOCKED / ...)
+                        //   constitutional_verdict — arifOS only (SEAL/HOLD/SABAR/VOID), never here
+                        //   observed_diagnosis    — FLOWING / COHERENCE_FRACTURE / ...
+                        // `action` is retained (deprecated) so existing consumers
+                        // do not break on this release.
+                        let gate_state = arifflow::grammar::MetabolicGateState::from_action(
+                            &format!("{:?}", action),
+                        );
+                        let body = serde_json::json!({
+                            "actor": req.actor_id,
+                            "allowed": allowed,
+                            "reason": reason,
+                            "gate_state": gate_state.as_str(),
+                            "action": format!("{:?}", action),
+                            "action_deprecated": true,
+                            "grammar": arifflow::grammar::grammar_manifest(),
+                            "explanation_class": req.explanation_class.map(|c| c.code()),
+                        });
+                        if allowed {
+                            http_ok(&body.to_string())
+                        } else {
+                            let body_str = body.to_string();
+                            format!(
                                         "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                         body_str.len(), body_str
                                     ).into_bytes()
-                                }
-                            }
-                            Err(e) => {
-                                let body = serde_json::json!({"status": "invalid", "error": format!("{}", e)}).to_string();
-                                format!(
+                        }
+                    }
+                    Err(e) => {
+                        let body =
+                            serde_json::json!({"status": "invalid", "error": format!("{}", e)})
+                                .to_string();
+                        format!(
                                     "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                     body.len(), body
                                 ).into_bytes()
-                            }
-                        }
                     }
-                    None => {
-                        let body = r#"{"status":"error","message":"Empty body. Send {\"actor_id\":\"...\"}"}"#;
-                        format!(
+                }
+            }
+            None => {
+                let body =
+                    r#"{"status":"error","message":"Empty body. Send {\"actor_id\":\"...\"}"}"#;
+                format!(
                             "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(), body
                         ).into_bytes()
-                    }
+            }
+        }
+    } else if request.starts_with("POST /release") {
+        // ── Release hold on actor (called after verification) ──
+        // [F13 2026-10-20 — GAP CLOSED] This endpoint was previously an
+        // unauthenticated constitutional bypass: any caller who could reach
+        // :7073 could clear any actor's hold with {"actor_id":"..."} and no
+        // proof of verification. The 2026-08-10 revert that removed the
+        // requester_id check (it broke clients that never sent the field)
+        // left it open, and the daemon never re-gated it.
+        //
+        // arifFlow does not adjudicate whether a hold may be lifted — arifOS
+        // does. A hold exists because evidence is missing; only a
+        // constitutional authority can attest that the evidence is now
+        // present. So every release is now arbitrated by arifOS 888_JUDGE
+        // (arif_judge mode=intercept) over the existing bridge.
+        //
+        // Consequence to be explicit about: until arifOS grants ALLOW for a
+        // given (target, requester) pair, holds are NOT clearable this way.
+        // That is the intended posture — fail-closed. The legitimate
+        // self-service path remains the Verify-receipt auto-release in
+        // /ingest, which is backed by an actual verification receipt.
+        match extract_body(&request) {
+            Some(raw_json) => {
+                #[derive(Deserialize)]
+                struct ReleaseRequest {
+                    actor_id: String,
+                    /// Identity asking for the release. Required — a release
+                    /// with no requester is exactly the anonymous bypass.
+                    #[serde(default)]
+                    requester_id: Option<String>,
                 }
-            } else if request.starts_with("POST /release") {
-                // ── Release hold on actor (called after verification) ──
-                // [F13 2026-10-20 — GAP CLOSED] This endpoint was previously an
-                // unauthenticated constitutional bypass: any caller who could reach
-                // :7073 could clear any actor's hold with {"actor_id":"..."} and no
-                // proof of verification. The 2026-08-10 revert that removed the
-                // requester_id check (it broke clients that never sent the field)
-                // left it open, and the daemon never re-gated it.
-                //
-                // arifFlow does not adjudicate whether a hold may be lifted — arifOS
-                // does. A hold exists because evidence is missing; only a
-                // constitutional authority can attest that the evidence is now
-                // present. So every release is now arbitrated by arifOS 888_JUDGE
-                // (arif_judge mode=intercept) over the existing bridge.
-                //
-                // Consequence to be explicit about: until arifOS grants ALLOW for a
-                // given (target, requester) pair, holds are NOT clearable this way.
-                // That is the intended posture — fail-closed. The legitimate
-                // self-service path remains the Verify-receipt auto-release in
-                // /ingest, which is backed by an actual verification receipt.
-                match extract_body(&request) {
-                    Some(raw_json) => {
-                        #[derive(Deserialize)]
-                        struct ReleaseRequest {
-                            actor_id: String,
-                            /// Identity asking for the release. Required — a release
-                            /// with no requester is exactly the anonymous bypass.
-                            #[serde(default)]
-                            requester_id: Option<String>,
-                        }
-                        match serde_json::from_str::<ReleaseRequest>(raw_json.trim()) {
-                            Ok(req) => {
-                                let requester = req
-                                    .requester_id
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|r| !r.is_empty());
-                                match requester {
-                                    None => {
+                match serde_json::from_str::<ReleaseRequest>(raw_json.trim()) {
+                    Ok(req) => {
+                        let requester = req
+                            .requester_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|r| !r.is_empty());
+                        match requester {
+                            None => {
+                                append_release_audit(&serde_json::json!({
+                                    "surface": "arifFlow:7073/release",
+                                    "decision": "DENIED",
+                                    "reason": "missing_requester_id",
+                                    "target_actor": req.actor_id,
+                                    "routed_organ": "arifFlow",
+                                }));
+                                let body = serde_json::json!({
+                                    "status": "denied",
+                                    "reason": "missing_requester_id",
+                                    "message": "release requires requester_id — arifOS arbitrates hold removal",
+                                });
+                                http_forbidden(&body.to_string())
+                            }
+                            Some(requester) => {
+                                let bridge = ArifOSGovernanceBridge::new();
+                                // [F-5 2026-10-25] `requester` is a
+                                // CLAIMED identity from the request
+                                // body — the :7073 surface has no
+                                // transport authentication, so the
+                                // AUTHENTICATED caller is null. The
+                                // bridge adjudicates as the SERVICE
+                                // actor and records the claim as data;
+                                // it never mints authority in this
+                                // string's name.
+                                match bridge.authorize_hold_release(&req.actor_id, requester) {
+                                    Ok((verdict_id, verdict_class))
+                                        if release_authorized(&verdict_id, &verdict_class) =>
+                                    {
+                                        let mut enf = enforcer.lock().unwrap();
+                                        enf.release_hold(&req.actor_id);
+                                        // [F13 2026-10-20] Release is a verdict change —
+                                        // push it to the durable ledger before
+                                        // answering, so a restart cannot resurrect it.
+                                        persist_hold_ledger(&enf);
+                                        drop(enf);
+                                        append_release_audit(&serde_json::json!({
+                                            "surface": "arifFlow:7073/release",
+                                            "decision": "RELEASED",
+                                            "target_actor": req.actor_id,
+                                            "requester": requester,
+                                            "requester_identity": "CLAIMED_UNVERIFIED",
+                                            "authenticated_caller": null,
+                                            "auth_channel": "unauthenticated_http",
+                                            "service_actor": "arifflow-daemon",
+                                            "verdict_id": verdict_id,
+                                            "verdict_class": verdict_class,
+                                            "authority": "arifOS:888_JUDGE",
+                                            "routed_organ": "arifFlow",
+                                        }));
+                                        let body = serde_json::json!({
+                                            "status": "released",
+                                            "actor": req.actor_id,
+                                            "verdict_id": verdict_id,
+                                            "verdict_class": verdict_class,
+                                            "authority": "arifOS:888_JUDGE",
+                                        });
+                                        http_ok(&body.to_string())
+                                    }
+                                    Ok((verdict_id, verdict_class)) => {
                                         append_release_audit(&serde_json::json!({
                                             "surface": "arifFlow:7073/release",
                                             "decision": "DENIED",
-                                            "reason": "missing_requester_id",
+                                            "reason": "arifOS_verdict_not_seal",
                                             "target_actor": req.actor_id,
+                                            "requester": requester,
+                                            "requester_identity": "CLAIMED_UNVERIFIED",
+                                            "authenticated_caller": null,
+                                            "auth_channel": "unauthenticated_http",
+                                            "service_actor": "arifflow-daemon",
+                                            "verdict_id": verdict_id,
+                                            "verdict_class": verdict_class,
                                             "routed_organ": "arifFlow",
                                         }));
                                         let body = serde_json::json!({
                                             "status": "denied",
-                                            "reason": "missing_requester_id",
-                                            "message": "release requires requester_id — arifOS arbitrates hold removal",
+                                            "reason": "arifOS_verdict_not_seal",
+                                            "verdict_class": verdict_class,
+                                            "verdict_id": verdict_id,
+                                            "message": "arifOS did not authorize this hold release",
                                         });
                                         http_forbidden(&body.to_string())
                                     }
-                                    Some(requester) => {
-                                        let bridge = ArifOSGovernanceBridge::new();
-                                        // [F-5 2026-10-25] `requester` is a
-                                        // CLAIMED identity from the request
-                                        // body — the :7073 surface has no
-                                        // transport authentication, so the
-                                        // AUTHENTICATED caller is null. The
-                                        // bridge adjudicates as the SERVICE
-                                        // actor and records the claim as data;
-                                        // it never mints authority in this
-                                        // string's name.
-                                        match bridge.authorize_hold_release(&req.actor_id, requester) {
-                                            Ok((verdict_id, verdict_class))
-                                                if release_authorized(&verdict_id, &verdict_class) =>
-                                            {
-                                                let mut enf = enforcer.lock().unwrap();
-                                                enf.release_hold(&req.actor_id);
-                                                // [F13 2026-10-20] Release is a verdict change —
-                                                // push it to the durable ledger before
-                                                // answering, so a restart cannot resurrect it.
-                                                persist_hold_ledger(&enf);
-                                                drop(enf);
-                                                append_release_audit(&serde_json::json!({
-                                                    "surface": "arifFlow:7073/release",
-                                                    "decision": "RELEASED",
-                                                    "target_actor": req.actor_id,
-                                                    "requester": requester,
-                                                    "requester_identity": "CLAIMED_UNVERIFIED",
-                                                    "authenticated_caller": null,
-                                                    "auth_channel": "unauthenticated_http",
-                                                    "service_actor": "arifflow-daemon",
-                                                    "verdict_id": verdict_id,
-                                                    "verdict_class": verdict_class,
-                                                    "authority": "arifOS:888_JUDGE",
-                                                    "routed_organ": "arifFlow",
-                                                }));
-                                                let body = serde_json::json!({
-                                                    "status": "released",
-                                                    "actor": req.actor_id,
-                                                    "verdict_id": verdict_id,
-                                                    "verdict_class": verdict_class,
-                                                    "authority": "arifOS:888_JUDGE",
-                                                });
-                                                http_ok(&body.to_string())
-                                            }
-                                            Ok((verdict_id, verdict_class)) => {
-                                                append_release_audit(&serde_json::json!({
-                                                    "surface": "arifFlow:7073/release",
-                                                    "decision": "DENIED",
-                                                    "reason": "arifOS_verdict_not_seal",
-                                                    "target_actor": req.actor_id,
-                                                    "requester": requester,
-                                                    "requester_identity": "CLAIMED_UNVERIFIED",
-                                                    "authenticated_caller": null,
-                                                    "auth_channel": "unauthenticated_http",
-                                                    "service_actor": "arifflow-daemon",
-                                                    "verdict_id": verdict_id,
-                                                    "verdict_class": verdict_class,
-                                                    "routed_organ": "arifFlow",
-                                                }));
-                                                let body = serde_json::json!({
-                                                    "status": "denied",
-                                                    "reason": "arifOS_verdict_not_seal",
-                                                    "verdict_class": verdict_class,
-                                                    "verdict_id": verdict_id,
-                                                    "message": "arifOS did not authorize this hold release",
-                                                });
-                                                http_forbidden(&body.to_string())
-                                            }
-                                            Err(e) => {
-                                                // Fail closed. arifOS unreachable or erroring
-                                                // must never be read as permission.
-                                                append_release_audit(&serde_json::json!({
-                                                    "surface": "arifFlow:7073/release",
-                                                    "decision": "DENIED",
-                                                    "reason": "arifos_unreachable",
-                                                    "target_actor": req.actor_id,
-                                                    "requester": requester,
-                                                    "requester_identity": "CLAIMED_UNVERIFIED",
-                                                    "authenticated_caller": null,
-                                                    "auth_channel": "unauthenticated_http",
-                                                    "service_actor": "arifflow-daemon",
-                                                    "error": format!("{}", e),
-                                                    "routed_organ": "arifFlow",
-                                                }));
-                                                let body = serde_json::json!({
-                                                    "status": "denied",
-                                                    "reason": "arifos_unreachable",
-                                                    "message": "constitutional authority unavailable — failing closed",
-                                                });
-                                                http_forbidden(&body.to_string())
-                                            }
-                                        }
+                                    Err(e) => {
+                                        // Fail closed. arifOS unreachable or erroring
+                                        // must never be read as permission.
+                                        append_release_audit(&serde_json::json!({
+                                            "surface": "arifFlow:7073/release",
+                                            "decision": "DENIED",
+                                            "reason": "arifos_unreachable",
+                                            "target_actor": req.actor_id,
+                                            "requester": requester,
+                                            "requester_identity": "CLAIMED_UNVERIFIED",
+                                            "authenticated_caller": null,
+                                            "auth_channel": "unauthenticated_http",
+                                            "service_actor": "arifflow-daemon",
+                                            "error": e.to_string(),
+                                            "routed_organ": "arifFlow",
+                                        }));
+                                        let body = serde_json::json!({
+                                            "status": "denied",
+                                            "reason": "arifos_unreachable",
+                                            "message": "constitutional authority unavailable — failing closed",
+                                        });
+                                        http_forbidden(&body.to_string())
                                     }
                                 }
                             }
-                            Err(e) => {
-                                let body = serde_json::json!({"status": "invalid", "error": format!("{}", e)}).to_string();
-                                format!(
-                                    "HTTP/1.1 400 Bad Request
-Content-Type: application/json
-Content-Length: {}
-Connection: close
-
-{}",
-                                    body.len(),
-                                    body
-                                )
-                                .into_bytes()
-                            }
                         }
                     }
-                    None => {
-                        let body = r#"{"status":"error","message":"Empty body. Send {\"actor_id\":\"...\",\"requester_id\":\"...\"}"}"#;
+                    Err(e) => {
+                        let body =
+                            serde_json::json!({"status": "invalid", "error": format!("{}", e)})
+                                .to_string();
                         format!(
                             "HTTP/1.1 400 Bad Request
 Content-Type: application/json
@@ -1847,55 +1825,71 @@ Connection: close
                         .into_bytes()
                     }
                 }
-            } else if request.starts_with("POST /execute") {
-                // ── E2: arifFlow → A-FORGE execution bridge ──
-                // Routes node execution requests through AForgeExecutorBridge
-                // which now makes a real HTTP call to A-FORGE :7071/mcp.
-                match extract_body(&request) {
-                    Some(raw_json) => {
-                        #[derive(Deserialize)]
-                        struct ExecuteRequest {
-                            node_id: String,
-                            topology: Option<String>,
-                            envelope_json: Option<String>,
-                            lease_id: Option<String>,
-                            actor_id: Option<String>,
-                        }
-                        match serde_json::from_str::<ExecuteRequest>(raw_json.trim()) {
-                            Ok(req) => {
-                                let actor_id = req.actor_id.unwrap_or_else(|| "arifflow".into());
-                                // ── Actor gate: check per-actor HELD/THROTTLED before execute ──
-                                // Closes scar-2026-10-06-001: witness → stored without routing change.
-                                // arifFlow's check_actor() now gates the execution bridge.
-                                {
-                                    let enf = enforcer.lock().unwrap();
-                                    let (allowed, reason, action) = enf.check_actor(&actor_id);
-                                    if !allowed {
-                                        let body = serde_json::json!({
-                                            "actor": actor_id,
-                                            "allowed": false,
-                                            "reason": reason,
-                                            "action": format!("{:?}", action),
-                                            "gate": "actor_metabolic",
-                                        });
-                                        let body_str = body.to_string();
-                                        let response = format!(
+            }
+            None => {
+                let body = r#"{"status":"error","message":"Empty body. Send {\"actor_id\":\"...\",\"requester_id\":\"...\"}"}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{}",
+                    body.len(),
+                    body
+                )
+                .into_bytes()
+            }
+        }
+    } else if request.starts_with("POST /execute") {
+        // ── E2: arifFlow → A-FORGE execution bridge ──
+        // Routes node execution requests through AForgeExecutorBridge
+        // which now makes a real HTTP call to A-FORGE :7071/mcp.
+        match extract_body(&request) {
+            Some(raw_json) => {
+                #[derive(Deserialize)]
+                struct ExecuteRequest {
+                    node_id: String,
+                    topology: Option<String>,
+                    envelope_json: Option<String>,
+                    lease_id: Option<String>,
+                    actor_id: Option<String>,
+                }
+                match serde_json::from_str::<ExecuteRequest>(raw_json.trim()) {
+                    Ok(req) => {
+                        let actor_id = req.actor_id.unwrap_or_else(|| "arifflow".into());
+                        // ── Actor gate: check per-actor HELD/THROTTLED before execute ──
+                        // Closes scar-2026-10-06-001: witness → stored without routing change.
+                        // arifFlow's check_actor() now gates the execution bridge.
+                        {
+                            let enf = enforcer.lock().unwrap();
+                            let (allowed, reason, action) = enf.check_actor(&actor_id);
+                            if !allowed {
+                                let body = serde_json::json!({
+                                    "actor": actor_id,
+                                    "allowed": false,
+                                    "reason": reason,
+                                    "action": format!("{:?}", action),
+                                    "gate": "actor_metabolic",
+                                });
+                                let body_str = body.to_string();
+                                let response = format!(
                                             "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                             body_str.len(), body_str
                                         ).into_bytes();
-                                        let _ = stream.write_all(&response);
-                                        return;
-                                    }
-                                }
-                                let exec_req = ExecutionRequest {
-                                    node_id: req.node_id,
-                                    topology: req.topology.unwrap_or_else(|| "pipeline".into()),
-                                    envelope_json: req.envelope_json.unwrap_or_else(|| "{}".into()),
-                                    lease_id: req.lease_id.unwrap_or_else(|| "unknown".into()),
-                                    actor_id,
-                                };
-                                let bridge = AForgeExecutorBridge::new();
-                                match bridge.execute(exec_req) {
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                        }
+                        let exec_req = ExecutionRequest {
+                            node_id: req.node_id,
+                            topology: req.topology.unwrap_or_else(|| "pipeline".into()),
+                            envelope_json: req.envelope_json.unwrap_or_else(|| "{}".into()),
+                            lease_id: req.lease_id.unwrap_or_else(|| "unknown".into()),
+                            actor_id,
+                        };
+                        let bridge = AForgeExecutorBridge::new();
+                        match bridge.execute(exec_req) {
                                     Ok(resp) => http_ok(&serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())),
                                     Err(e) => format!(
                                         "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1903,60 +1897,60 @@ Connection: close
                                         serde_json::json!({"status":"aforge_bridge_error", "error": e})
                                     ).into_bytes(),
                                 }
-                            }
-                            Err(e) => http_bad_request(
-                                &serde_json::json!({"status":"invalid", "error": format!("{}", e)})
-                                    .to_string(),
-                            ),
-                        }
                     }
-                    None => http_bad_request(
-                        r#"{"status":"error","message":"Empty body. Send {\"node_id\":\"...\"}"}"#,
+                    Err(e) => http_bad_request(
+                        &serde_json::json!({"status":"invalid", "error": format!("{}", e)})
+                            .to_string(),
                     ),
                 }
-            } else if request.starts_with("POST /enforce") {
-                // ── Manually trigger enforcement cycle ──
-                let mut enf = enforcer.lock().unwrap();
-                let report = enf.enforce();
-                // [F13 2026-10-20] This cycle may have applied new holds; push them
-                // to the durable ledger so they cannot evaporate on next restart.
-                persist_hold_ledger(&enf);
-                let body = serde_json::json!({
-                    "status": "enforced",
-                    "overall": format!("{:?}", report.overall_status),
-                    "blocking": report.blocking_count,
-                    "warns": report.warn_count,
-                    "checks": report.checks.iter().map(|c| {
-                        serde_json::json!({
-                            "invariant": c.invariant.code(),
-                            "status": format!("{:?}", c.status),
-                            "reason": c.reason,
-                        })
-                    }).collect::<Vec<_>>(),
-                });
-                http_ok(&body.to_string())
-            } else if request.starts_with("POST /flow") {
-                let body = serde_json::json!({
+            }
+            None => http_bad_request(
+                r#"{"status":"error","message":"Empty body. Send {\"node_id\":\"...\"}"}"#,
+            ),
+        }
+    } else if request.starts_with("POST /enforce") {
+        // ── Manually trigger enforcement cycle ──
+        let mut enf = enforcer.lock().unwrap();
+        let report = enf.enforce();
+        // [F13 2026-10-20] This cycle may have applied new holds; push them
+        // to the durable ledger so they cannot evaporate on next restart.
+        persist_hold_ledger(&enf);
+        let body = serde_json::json!({
+            "status": "enforced",
+            "overall": format!("{:?}", report.overall_status),
+            "blocking": report.blocking_count,
+            "warns": report.warn_count,
+            "checks": report.checks.iter().map(|c| {
+                serde_json::json!({
+                    "invariant": c.invariant.code(),
+                    "status": format!("{:?}", c.status),
+                    "reason": c.reason,
+                })
+            }).collect::<Vec<_>>(),
+        });
+        http_ok(&body.to_string())
+    } else if request.starts_with("POST /flow") {
+        let body = serde_json::json!({
                     "status": "ack",
                     "message": "Flow command received. Endpoints: GET /health, POST /ingest, POST /vector, POST /check, POST /release, POST /enforce, POST /flow",
                     "endpoints": ["GET /health", "POST /ingest", "POST /vector", "POST /check", "POST /release", "POST /enforce", "POST /flow"]
                 })
                 .to_string();
-                http_ok(&body)
-            } else {
-                let body = serde_json::json!({
+        http_ok(&body)
+    } else {
+        let body = serde_json::json!({
                     "status": "error",
                     "message": "Not found. Use GET /health, POST /ingest, POST /check, POST /release, POST /enforce, or POST /flow"
                 })
                 .to_string();
-                format!(
+        format!(
                     "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
                 .into_bytes()
-            };
-            let _ = stream.write_all(&response);
+    };
+    let _ = stream.write_all(&response);
 }
 
 /// Daemon mode — TCP listener on ARIFLOW_PORT (default 7073)
@@ -2109,10 +2103,7 @@ fn daemon_mode() {
                         receipt_id: receipt.receipt_id.to_string(),
                         actor_id: receipt.actor_id.clone(),
                         step_type: receipt.step_type.clone(),
-                        created_at_ns: receipt
-                            .created_at
-                            .timestamp_nanos_opt()
-                            .unwrap_or(0),
+                        created_at_ns: receipt.created_at.timestamp_nanos_opt().unwrap_or(0),
                         seen_execute: false,
                     });
                 if receipt.step_type == StepType::Execute {
@@ -2516,7 +2507,9 @@ fn daemon_mode() {
                         let pm = persist_mutex.clone();
                         let vsl = vault_sealer.clone();
                         std::thread::spawn(move || {
-                            handle_client(s, start, &store, &enf, &vs, &indep, &pp, &pm, &vsl, &strt);
+                            handle_client(
+                                s, start, &store, &enf, &vs, &indep, &pp, &pm, &vsl, &strt,
+                            );
                         });
                     }
                     Err(e) => {
