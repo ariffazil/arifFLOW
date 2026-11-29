@@ -22,7 +22,9 @@ truth_rule: cargo test + curl :7073/health beat any prose below
 
 When intelligence is abundant, momentum becomes the disease: agents execute faster than they verify. arifFlow metabolizes what actually happened — and refuses to let the federation outrun its own evidence.
 
-[30-second proof](#30-second-proof) · [What it does](#what-it-does) · [Current verified state](#current-verified-state) · [Known gaps](#evidence--known-gaps) · [Canon](./ARIFLOW_KERNEL_CANON.md)
+**Current frontier.** arifFlow metabolizes receipts reliably. What it does **not** yet do is close the loop from a recorded consequence back into a later decision — the inheritance half. That half is measured, not assumed: [The inheritance layer](#the-inheritance-layer--arifflows-half).
+
+[30-second proof](#30-second-proof) · [What it does](#what-it-does) · [The inheritance layer](#the-inheritance-layer--arifflows-half) · [Current verified state](#current-verified-state) · [Known gaps](#evidence--known-gaps) · [Canon](./ARIFLOW_KERNEL_CANON.md)
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ariffazil/arifFLOW/ci.yml?label=CI&style=flat-square)](./.github/workflows/ci.yml)
 [![Authority](https://img.shields.io/badge/authority-METABOLIZE__ONLY-8b7cf6?style=flat-square)](#the-invariant)
@@ -102,6 +104,58 @@ Clients: [`scripts/check.sh`](./scripts/check.sh) (shell) · [`src/py/arifflow/c
 
 ---
 
+## The inheritance layer — arifFlow's half
+
+Metabolism is not inheritance. arifFlow reliably *records* what happened; the harder question is whether a recorded consequence *comes back* and changes a later decision. That is arifFlow's half of the inheritance chain, and it is the half that is not yet closed.
+
+**Where it stands, measured 2026-11-28T19:25:16Z** (read-only instrument: [`ariffazil/arifOS` → `scripts/measure_inheritance.py`](https://github.com/ariffazil/arifOS/blob/main/scripts/measure_inheritance.py); the same measurement is recorded in [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) under `inheritance_loop`. These are dated counts and the ledger moves — re-run the instrument, it is the source of truth, not this table):
+
+| Link | Owner | Status | Evidence |
+|---|---|---|---|
+| Every governed act is recorded here | arifFlow | **LIVE** | 183,763 receipts in the ledger, hash-linked and persisted |
+| A receipt carries a consequence payload | arifFlow | **LIVE** | 52,576 receipts carry `consequence` |
+| A consequence binds to the scar that caused it | arifFlow | **PARTIAL** | **3** receipts carry `scar_binding` — 3 of 52,576 consequences |
+| A bound consequence becomes a policy naming its enforcement surface | arifFlow | **LIVE** | `POST /scar_policies` → 3 active policies, all naming `arifOS:8088` judge P3-5 recall + A-FORGE deploy receipt |
+| A receipt marks a governance event | arifFlow | **ABSENT** | **0** receipts carry `governance_event` |
+
+```text
+   consequence         bind            policy              enforce
+  ───────────         ────            ──────              ───────
+  52,576 receipts  →  3 scar_binding  →  3 policies    →   ???
+  (payload present)   (0.006%)        (enforcement_       no receipt
+                                         surface named)    records that a
+                                                            policy changed
+                                                            a decision
+```
+
+**The metric this half would satisfy** is the Consequence Survival Index:
+
+```text
+CSI = (decisions altered by an inherited consequence)
+     / (applicable inherited consequences)
+```
+
+The denominator half of that ratio is arifFlow's to provide — it knows how many consequences were recorded and how many bound to a scar. The numerator half is not arifFlow's to provide: nothing in the federation currently records *"a prior consequence was recalled and changed this verdict"*. So CSI at federation scale is `UNKNOWN`, and the instrument reports it that way rather than guessing.
+
+**The risk worth naming** is not unsafe execution — it is *governance theatre*: 183,763 receipts, 52,576 consequences, 3 policies, 0 governance events. Every node of the chain is real and instrumented, and the behaviour barely moves, because the edge from consequence to decision is unwitnessed.
+
+**Transmission latency and revision, measured** (`POST /fq_graph`): `scar_to_policy_ms` up to ~465,043 ms (~7.8 min) and `policy_to_invoice_ms` up to ~14,520,000 ms (~4.0 h); revision rate 5.44e-06 (1 belief superseded of 183,763 receipts). A consequence that takes eight minutes to become a policy is a consequence that arrives after the decision it might have changed.
+
+### Read-only query surfaces
+
+The inheritance chain is inspectable without mutating anything. All are `POST` with `{}` unless noted:
+
+| Surface | Method | Returns |
+|---|---|---|
+| `/fq_graph` | POST | Ledger shape + transmission latency (`scar_to_policy_ms`, `policy_to_invoice_ms`) |
+| `/scar_policies` | POST | Active consequence policies, with `enforcement_ref` + `enforcement_surface` |
+| `/gov_events` | POST | Governance events recorded in the ledger |
+| `/consequences` | POST | Recorded consequences |
+| `/lineage` | POST | Receipt lineage (hash chain) |
+| `/health` | GET | Status + FQ vector (the one `GET` surface) |
+
+---
+
 ## Current verified state
 
 **Observed at: 2026-11-18T07:35:12Z** — method: `curl http://127.0.0.1:7073/health` (and public redacted aggregate `https://arifflow.arif-fazil.com/health`) on the production host.
@@ -139,6 +193,7 @@ Dynamic state is generated by probe. If this section conflicts with the live end
 | `/check` | POST | Invariant gate — may this actor execute? |
 | `/release` | POST | Release hold after verification |
 | `/enforce` | POST | Trigger enforcement cycle manually |
+| `/fq_graph` · `/scar_policies` · `/gov_events` · `/consequences` · `/lineage` | POST | Read-only query surfaces over the receipt ledger — see [The inheritance layer](#the-inheritance-layer--arifflows-half) |
 
 ---
 
@@ -150,6 +205,7 @@ Dynamic state is generated by probe. If this section conflicts with the live end
 | Cross-organ bridges not called | arifOS/A-FORGE coordination is one-way at runtime | **Compiled, inactive** |
 | Merkle checkpointing at daemon runtime | Scheduler-path only | **Dead code at daemon runtime** |
 | FQ formula gaming-resistance | A determined actor could pad verify receipts | **Open** — no adversarial evaluation published |
+| Consequence inheritance — a consequence must change a later decision | Measured today: 52,576 consequences recorded, 3 bound to a scar, 0 governance events; no receipt records a consequence changing a verdict | **Open** — CSI numerator has no signal; see [The inheritance layer](#the-inheritance-layer--arifflows-half) and `FLOW_GRAPH.json` finding `D6` |
 | Independent audit | Self-measurement only | **Open** |
 | Interpretation of the declared/observed gap | Phased deployment vs deployment drift | **Deferred to F13 SOVEREIGN verdict** — see pre-doctrine archive §"What arifFlow Is at Runtime" |
 
@@ -209,7 +265,7 @@ Disclosure policy and threat model: [`SECURITY.md`](./SECURITY.md).
 
 ---
 
-*Revision 2026-10-16 — restructured under AGENTIC-README-DOCTRINE v1 (attention layer for humans, agents and institutions; dynamic state probed and dated, never hand-carried). Pre-doctrine text preserved verbatim in [`docs/archive/README-2026-10-16-pre-doctrine.md`](./docs/archive/README-2026-10-16-pre-doctrine.md).*
+*Revision 2026-11-29 — Added **The inheritance layer** section: arifFlow's half of the consequence-inheritance chain, measured live (183,763 receipts · 52,576 consequence payloads · 3 scar bindings · 3 active policies naming an enforcement surface · 0 governance events), the Consequence Survival Index with its numerator honestly reported as absent, measured transmission latency (`scar_to_policy_ms` up to ~465 s), and the read-only query surfaces that expose the chain. [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) gained an `inheritance_loop` segment (with its own re-measurement stamp — the 2026-10-01 file/flow derivation was **not** regenerated) and finding `D6`. Counts corrected on 2026-11-29 against a single instrument snapshot (2026-11-28T19:25:16Z) after an independent verifier found cross-file numeric drift between this README, [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) and the arifOS README. Prior revision: 2026-10-16 — restructured under AGENTIC-README-DOCTRINE v1 (attention layer for humans, agents and institutions; dynamic state probed and dated, never hand-carried). Pre-doctrine text preserved verbatim in [`docs/archive/README-2026-10-16-pre-doctrine.md`](./docs/archive/README-2026-10-16-pre-doctrine.md).*
 
 **DITEMPA BUKAN DIBERI** — Forged, Not Given. *Flow observes. arifOS judges. A-FORGE executes. The pulse never commands.*
 
