@@ -197,14 +197,16 @@ def flow_health() -> dict[str, Any]:
     Read-only."""
     result = _flow_get("/health")
     result.setdefault("provenance", {})
-    result["provenance"].setdefault("formula_version", "qg.v0.2")
+    result["provenance"].setdefault("formula_version", "qg.v0.3.1-vector")
     result["provenance"].setdefault(
-        "formula_hash", "sha256:arifflow-fq-v2.2-2026-08-14"
+        "formula_hash", "sha256:arifflow-fq-v2.1-2026-08-05"
     )
-    result["provenance"].setdefault(
-        "missing_inputs",
-        ["window_duration_s", "apex_block", "flow_block", "projection_block"],
-    )
+    _sot = (result.get("fq") or {}).get("sot") or result.get("sot") or {}
+    if isinstance(_sot, dict) and _sot.get("binary_digest_hex") and not result.get("identity_hash"):
+        result["identity_hash"] = _sot["binary_digest_hex"]
+    _prov = result["provenance"]
+    _missing = [k for k in ("window_duration_s", "apex_block", "flow_block", "projection_block") if k not in _prov and k not in result]
+    _prov.setdefault("missing_inputs", _missing)
     return result
 
 
