@@ -791,10 +791,17 @@ fn pearson(a: &[f64], b: &[f64]) -> f64 {
         da += x * x;
         db += y * y;
     }
-    // Constant series: no variance → not a collapse. Exact == 0.0 is not
-    // enough — ten copies of 0.9f64 leave a residual that yields ρ=1.0
-    // on identical constants (INV-3 false fire, 2026-08-18).
-    if da < 1e-12 || db < 1e-12 {
+    // Near-constant series: repeated /health polling on an almost-flat health
+    // scalar (std ~1e-4) must not manufacture a spurious ±1.0 correlation
+    // (INV-3 false-fire class, 2026-08-18). Gate on STANDARD DEVIATION of the
+    // band-normalized readings — a fixed sum-of-squares threshold (da) would
+    // drift with window length n, so the guard is unit-honest here. Below
+    // MIN_STD there is no trajectory to correlate: return 0.0 (absence of
+    // signal, not a collapse claim).
+    const MIN_STD: f64 = 1e-3;
+    let var_a = da / n;
+    let var_b = db / n;
+    if var_a.sqrt() < MIN_STD || var_b.sqrt() < MIN_STD {
         0.0
     } else {
         num / (da.sqrt() * db.sqrt())
@@ -1501,6 +1508,28 @@ mod tests {
             !has_gj(&mon2.collapse_pairs()),
             "structurally coupled (g,j) excluded from collapse even when G pathological: {:?}",
             mon2.collapse_pairs()
+        );
+    }
+
+    #[test]
+    fn test_pearson_suppresses_micro_noise() {
+        // Two near-flat series (std << MIN_STD=1e-3) with tiny opposite
+        // wiggles — the /health-polling shape that used to yield spurious
+        // ±1.0. Must read 0.0 (absence of signal), not a fake correlation.
+        let a: Vec<f64> = (0..100).map(|i| 0.9000 + (i as f64) * 1e-6).collect();
+        let b: Vec<f64> = (0..100).map(|i| 0.8000 - (i as f64) * 1e-6).collect();
+        assert_eq!(
+            pearson(&a, &b),
+            0.0,
+            "micro-noise must not be a correlation"
+        );
+
+        // Sanity: a real trajectory still correlates (anti-correlated here).
+        let c: Vec<f64> = (0..100).map(|i| 0.2 + (i as f64) * 0.005).collect();
+        let d: Vec<f64> = (0..100).map(|i| 0.8 - (i as f64) * 0.005).collect();
+        assert!(
+            pearson(&c, &d) < -0.99,
+            "real anti-trajectory must correlate"
         );
     }
 
