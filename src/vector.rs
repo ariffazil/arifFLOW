@@ -717,7 +717,21 @@ impl IndependenceMonitor {
                         continue;
                     }
                     let r = pearson(a, b);
-                    if r.abs() > 0.85 {
+                    if r.abs() <= 0.85 {
+                        continue;
+                    }
+                    // INV-3 is a COLLAPSE test, not a bare correlation report.
+                    // The pair qualifies only when ONE dimension is currently
+                    // pathological (latest recorded health < 0.5) while the
+                    // OTHER is healthy (>= 0.5) — a bad dimension dragging a
+                    // good one. Two co-varying HEALTHY dims (e.g. A-FORGE's g
+                    // and j, both coordinates of one forge_evaluate) are a
+                    // producer-collinearity artefact, not a collapse.
+                    // (defect #1, measured 2026-12-11: g↔j ρ=-1.0, both healthy
+                    //  was mislabelled a collapse.)
+                    let d1_patho = a.last().is_some_and(|v| *v < 0.5);
+                    let d2_patho = b.last().is_some_and(|v| *v < 0.5);
+                    if d1_patho ^ d2_patho {
                         out.push((*d1, *d2, r));
                     }
                 }
@@ -1280,14 +1294,83 @@ mod tests {
         }
         let pairs2 = mon2.collapse_pairs();
         assert!(
-            pairs2.iter().any(|(a, b, r)| {
+            pairs2.is_empty(),
+            "two HEALTHY co-varying dims (lockstep G/W3, both >=0.5) must \
+             NOT be a collapse — INV-3 fires only when ONE is pathological: {:?}",
+            pairs2
+        );
+
+        // Positive control (defect #1 contract): a genuinely pathological dim
+        // co-varying with a healthy one IS a collapse (a bad dim drags a good
+        // one). G stays <0.5 (latest 0.48) while W3 stays >=0.5 (latest 0.87),
+        // both strictly increasing → ρ=+1.0, one pathological → must fire.
+        let mut mon3 = IndependenceMonitor::new(10);
+        let mut vs3 = VectorStore::new();
+        for i in 0..10 {
+            vs3.tick();
+            let gv = 0.30 + (i as f64) * 0.02; // 0.30..=0.48 → pathological
+            let wv = 0.60 + (i as f64) * 0.03; // 0.60..=0.87 → healthy
+            vs3.ingest(
+                Dimension::G,
+                gv,
+                Epistemology::Witness,
+                "e",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::W3,
+                wv,
+                Epistemology::Witness,
+                "w",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::J,
+                0.3,
+                Epistemology::Measure,
+                "a",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::CDark,
+                0.2,
+                Epistemology::Measure,
+                "e",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::DS,
+                -0.05,
+                Epistemology::Measure,
+                "e",
+                "arifFlow",
+                true,
+            );
+            vs3.ingest(
+                Dimension::Omega0,
+                0.04,
+                Epistemology::Feel,
+                "h",
+                "333-AGI",
+                true,
+            );
+            vs3.inject_fq(Some(1.0));
+            mon3.record(&vs3);
+        }
+        let pairs3 = mon3.collapse_pairs();
+        assert!(
+            pairs3.iter().any(|(a, b, r)| {
                 matches!(
                     (*a, *b),
                     (Dimension::G, Dimension::W3) | (Dimension::W3, Dimension::G)
                 ) && r.abs() > 0.85
             }),
-            "lockstep G/W3 raw motion should collapse: {:?}",
-            pairs2
+            "pathological G + healthy W3 co-moving must collapse: {:?}",
+            pairs3
         );
     }
 
