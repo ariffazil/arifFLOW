@@ -169,7 +169,7 @@ def _flow_post(path: str, body: dict) -> dict[str, Any]:
         return {"error": f"arifFlow POST failed: {e}"}
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def flow_health() -> dict[str, Any]:
     """arifFlow daemon health + Flow Quotient, with the metric semantics attached.
 
@@ -210,7 +210,7 @@ def flow_health() -> dict[str, Any]:
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def flow_entity_report() -> dict[str, Any]:
     """Entity-classified FQ report. Classifies actors by type (human_agent,
     interactive_session, daemon, infrastructure, synthetic) and computes
@@ -326,7 +326,7 @@ def flow_entity_report() -> dict[str, Any]:
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def flow_ingest(
     actor_id: str,
     session_id: str,
@@ -518,7 +518,7 @@ def flow_ingest(
     return resp
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def flow_fq_g() -> dict[str, Any]:
     """FQ_G — institutional metabolism rate (read-only). Counts beliefs
     born/superseded, governance events, scar-bound policies, reality invoices;
@@ -528,7 +528,7 @@ def flow_fq_g() -> dict[str, Any]:
     return _flow_post("/fq_g", {})
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def flow_consequences(
     before_receipt_id: str | None = None,
 ) -> dict[str, Any]:
@@ -542,7 +542,7 @@ def flow_consequences(
     return _flow_post("/consequences", body)
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def flow_scar_policies(
     before_receipt_id: str | None = None,
 ) -> dict[str, Any]:
@@ -555,7 +555,7 @@ def flow_scar_policies(
     return _flow_post("/scar_policies", body)
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def flow_gov_events(
     before_receipt_id: str | None = None,
 ) -> dict[str, Any]:
@@ -568,7 +568,7 @@ def flow_gov_events(
     return _flow_post("/gov_events", body)
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def flow_lineage(
     receipt_id: str,
     before_receipt_id: str | None = None,
