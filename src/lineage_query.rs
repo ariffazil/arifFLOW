@@ -14,7 +14,7 @@ use crate::receipt::FlowReceipt;
 use chrono;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
 /// Ledger loaded from the daemon's persisted JSONL (append order = time order).
@@ -59,6 +59,217 @@ impl LoadedLedger {
     pub fn is_empty(&self) -> bool {
         self.receipts.is_empty()
     }
+
+    /// Load multiple JSONL ledger files in order, deduping by `receipt_id`.
+    /// Succeeds as long as at least one path opens cleanly (or returns Empty if none exist).
+    pub fn from_paths_deduped(paths: &[&Path]) -> std::io::Result<Self> {
+        let mut receipts = Vec::new();
+        let mut index = HashMap::new();
+        let mut opened_any = false;
+        let mut last_err: Option<std::io::Error> = None;
+
+        for path in paths {
+            match std::fs::File::open(path) {
+                Ok(file) => {
+                    opened_any = true;
+                    for line in BufReader::new(file).lines() {
+                        let line = line?;
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        if let Ok(r) = serde_json::from_str::<FlowReceipt>(line) {
+                            let id = r.receipt_id.to_string();
+                            if let std::collections::hash_map::Entry::Vacant(e) = index.entry(id) {
+                                e.insert(receipts.len());
+                                receipts.push(r);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+        }
+
+        if !opened_any && let Some(e) = last_err {
+            return Err(e);
+        }
+        Ok(Self { receipts, index })
+    }
+}
+
+/// True when a receipt carries a non-null `scar_binding` or supersedes prior receipts
+/// (superseding receipts must survive rotation so policy death stays provable).
+pub fn is_scar_index_receipt(r: &FlowReceipt) -> bool {
+    let has_scar_binding = r
+        .payload
+        .as_ref()
+        .and_then(|p| p.as_object())
+        .and_then(|pl| pl.get("scar_binding"))
+        .is_some_and(|v| !v.is_null());
+    has_scar_binding || !r.supersedes_receipt_ids.is_empty()
+}
+
+/// True when a receipt carries a non-null `governance_event` or supersedes prior receipts.
+pub fn is_gov_index_receipt(r: &FlowReceipt) -> bool {
+    let has_gov = r
+        .payload
+        .as_ref()
+        .and_then(|p| p.as_object())
+        .and_then(|pl| pl.get("governance_event"))
+        .is_some_and(|v| !v.is_null());
+    has_gov || !r.supersedes_receipt_ids.is_empty()
+}
+
+/// Load known `receipt_id`s from a derived sidecar JSONL index (empty set if missing).
+pub fn load_index_ids(index_path: &Path) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let Ok(file) = std::fs::File::open(index_path) else {
+        return ids;
+    };
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(r) = serde_json::from_str::<FlowReceipt>(trimmed) {
+            ids.insert(r.receipt_id.to_string());
+        }
+    }
+    ids
+}
+
+/// Idempotently append a receipt to a derived sidecar JSONL index and `sync_data()`.
+/// Returns `Ok(true)` if appended, `Ok(false)` if already present.
+pub fn append_to_index_idempotent(
+    index_path: &Path,
+    known_ids: &mut HashSet<String>,
+    r: &FlowReceipt,
+) -> std::io::Result<bool> {
+    let id = r.receipt_id.to_string();
+    if known_ids.contains(&id) {
+        return Ok(false);
+    }
+    if let Some(parent) = index_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(index_path)?;
+    let line = serde_json::to_string(r)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    writeln!(file, "{line}")?;
+    file.sync_data()?;
+    known_ids.insert(id);
+    Ok(true)
+}
+
+/// Stream receipts from `reader` and idempotently backfill `scar_index_path` and `gov_index_path`.
+/// Skips blank/malformed lines safely so rebuilds from historical archives never abort.
+pub fn backfill_indexes_from_reader<R: BufRead>(
+    reader: R,
+    scar_index_path: &Path,
+    gov_index_path: &Path,
+) -> std::io::Result<(usize, usize)> {
+    let mut scar_ids = load_index_ids(scar_index_path);
+    let mut gov_ids = load_index_ids(gov_index_path);
+    let mut scars_added = 0usize;
+    let mut gov_added = 0usize;
+
+    for line in reader.lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(r) = serde_json::from_str::<FlowReceipt>(trimmed) else {
+            continue;
+        };
+        if is_scar_index_receipt(&r)
+            && append_to_index_idempotent(scar_index_path, &mut scar_ids, &r)?
+        {
+            scars_added += 1;
+        }
+        if is_gov_index_receipt(&r) && append_to_index_idempotent(gov_index_path, &mut gov_ids, &r)?
+        {
+            gov_added += 1;
+        }
+    }
+    Ok((scars_added, gov_added))
+}
+
+/// Reconcile any scar/governance receipts present in `receipts_path` into the durable
+/// sidecar indexes (runs at boot to catch receipts written during deploy/restart).
+pub fn sync_durable_indexes(
+    receipts_path: &Path,
+    scar_index_path: &Path,
+    gov_index_path: &Path,
+) -> std::io::Result<(usize, usize)> {
+    let Ok(file) = std::fs::File::open(receipts_path) else {
+        return Ok((0, 0));
+    };
+    backfill_indexes_from_reader(BufReader::new(file), scar_index_path, gov_index_path)
+}
+
+/// Load a durable sidecar index for fast queries when `before` is `None` and the
+/// sidecar exists, or merge sidecar + primary ledger (deduped) for `as_of_receipt_id` queries
+/// or uninitialized sidecars.
+pub fn load_durable_or_merged(
+    sidecar_path: &Path,
+    primary_path: &Path,
+    before: Option<&str>,
+) -> std::io::Result<LoadedLedger> {
+    if before.is_none() && sidecar_path.exists() {
+        return LoadedLedger::from_path(sidecar_path);
+    }
+    if sidecar_path.exists() {
+        return LoadedLedger::from_paths_deduped(&[sidecar_path, primary_path]);
+    }
+    LoadedLedger::from_path(primary_path)
+}
+
+/// Build an O(N) reverse index from `target_receipt_id` -> `Vec<(&FlowReceipt, index_in_supersedes)>`.
+fn build_supersedes_map(receipts: &[FlowReceipt]) -> HashMap<String, Vec<(&FlowReceipt, usize)>> {
+    let mut map: HashMap<String, Vec<(&FlowReceipt, usize)>> = HashMap::new();
+    for k in receipts {
+        for (i, target_id) in k.supersedes_receipt_ids.iter().enumerate() {
+            map.entry(target_id.clone()).or_default().push((k, i));
+        }
+    }
+    map
+}
+
+fn collect_supersession_claims(
+    r: &FlowReceipt,
+    sup_map: &HashMap<String, Vec<(&FlowReceipt, usize)>>,
+) -> Vec<SupersessionClaim> {
+    let rid = r.receipt_id.to_string();
+    let Some(killers) = sup_map.get(&rid) else {
+        return Vec::new();
+    };
+    let actual = actual_hash_of(r);
+    killers
+        .iter()
+        .map(|(k, i)| {
+            let claimed = k.supersedes_receipt_hashes.get(*i).cloned();
+            let verdict = match (&claimed, &actual) {
+                (Some(c), Some(a)) if c == a => "verified",
+                (Some(_), Some(_)) => "mismatch",
+                _ => "unverified",
+            };
+            SupersessionClaim {
+                receipt_id: k.receipt_id.to_string(),
+                created_at: k.created_at.to_rfc3339(),
+                actor_id: k.actor_id.clone(),
+                claimed_hash: claimed,
+                actual_hash: actual.clone(),
+                verdict: verdict.into(),
+            }
+        })
+        .collect()
 }
 
 #[derive(Serialize, Clone)]
@@ -311,6 +522,7 @@ pub fn gov_events(
     let scan_end = boundary
         .unwrap_or(ledger.receipts.len() - 1)
         .min(ledger.receipts.len() - 1);
+    let sup_map = build_supersedes_map(&ledger.receipts[..=scan_end]);
     for r in &ledger.receipts[..=scan_end] {
         let Some(pl) = r.payload.as_ref().and_then(|p| p.as_object()) else {
             continue;
@@ -318,30 +530,7 @@ pub fn gov_events(
         let Some(ev) = pl.get("governance_event").and_then(|v| v.as_str()) else {
             continue;
         };
-        let mut superseded_by = Vec::new();
-        for k in &ledger.receipts[..=scan_end] {
-            if let Some(i) = k
-                .supersedes_receipt_ids
-                .iter()
-                .position(|x| *x == r.receipt_id.to_string())
-            {
-                let claimed = k.supersedes_receipt_hashes.get(i).cloned();
-                let actual = actual_hash_of(r);
-                let verdict = match (&claimed, &actual) {
-                    (Some(c), Some(a)) if c == a => "verified",
-                    (Some(_), Some(_)) => "mismatch",
-                    _ => "unverified",
-                };
-                superseded_by.push(SupersessionClaim {
-                    receipt_id: k.receipt_id.to_string(),
-                    created_at: k.created_at.to_rfc3339(),
-                    actor_id: k.actor_id.clone(),
-                    claimed_hash: claimed,
-                    actual_hash: actual,
-                    verdict: verdict.into(),
-                });
-            }
-        }
+        let superseded_by = collect_supersession_claims(r, &sup_map);
         events.push(GovEvent {
             receipt_id: r.receipt_id.to_string(),
             created_at: r.created_at.to_rfc3339(),
@@ -421,55 +610,53 @@ pub fn scar_policies(
     let scan_end = boundary
         .unwrap_or(ledger.receipts.len() - 1)
         .min(ledger.receipts.len() - 1);
+    let sup_map = build_supersedes_map(&ledger.receipts[..=scan_end]);
+    let now = chrono::Utc::now();
     for r in &ledger.receipts[..=scan_end] {
         let Some(pl) = r.payload.as_ref().and_then(|p| p.as_object()) else {
             continue;
         };
-        if !pl.contains_key("scar_binding") {
+        let Some(b) = pl.get("scar_binding").filter(|v| !v.is_null()) else {
             continue;
-        }
-        let b = pl.get("scar_binding").cloned().unwrap_or_default();
+        };
         let g = |k: &str| b.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let mut superseded_by = Vec::new();
-        for k in &ledger.receipts[..=scan_end] {
-            if let Some(i) = k
-                .supersedes_receipt_ids
-                .iter()
-                .position(|x| *x == r.receipt_id.to_string())
-            {
-                let claimed = k.supersedes_receipt_hashes.get(i).cloned();
-                let actual = actual_hash_of(r);
-                let verdict = match (&claimed, &actual) {
-                    (Some(c), Some(a)) if c == a => "verified",
-                    (Some(_), Some(_)) => "mismatch",
-                    _ => "unverified",
-                };
-                superseded_by.push(SupersessionClaim {
-                    receipt_id: k.receipt_id.to_string(),
-                    created_at: k.created_at.to_rfc3339(),
-                    actor_id: k.actor_id.clone(),
-                    claimed_hash: claimed,
-                    actual_hash: actual,
-                    verdict: verdict.into(),
-                });
-            }
-        }
+        let scar_fp = b
+            .get("scar_fingerprint")
+            .or_else(|| b.get("fingerprint"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let superseded_by = collect_supersession_claims(r, &sup_map);
+        let is_revoked = b.get("revoked").and_then(|v| v.as_bool()) == Some(true)
+            || b.get("revoked_at")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+        let is_expired = b
+            .get("expires_at")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|dt| dt.with_timezone(&chrono::Utc) < now);
+        let belief_status = if is_revoked {
+            "revoked"
+        } else if !superseded_by.is_empty() {
+            "superseded"
+        } else if is_expired {
+            "expired"
+        } else {
+            "active"
+        };
         policies.push(ScarPolicy {
             receipt_id: r.receipt_id.to_string(),
             created_at: r.created_at.to_rfc3339(),
             actor_id: r.actor_id.clone(),
             policy_slug: g("policy_slug"),
             scar_id: g("scar_id"),
-            scar_fingerprint: g("scar_fingerprint"),
+            scar_fingerprint: scar_fp,
             enforcement_surface: g("enforcement_surface"),
             enforcement_ref: g("enforcement_ref"),
             policy_text: g("policy_text"),
             parent_receipt_ids: r.parent_receipt_ids.clone(),
-            belief_status: if superseded_by.is_empty() {
-                "active".into()
-            } else {
-                "superseded".into()
-            },
+            belief_status: belief_status.into(),
             superseded_by,
         });
     }
@@ -517,6 +704,7 @@ pub fn consequences(
     let scan_end = boundary
         .unwrap_or(ledger.receipts.len() - 1)
         .min(ledger.receipts.len() - 1);
+    let sup_map = build_supersedes_map(&ledger.receipts[..=scan_end]);
     for r in &ledger.receipts[..=scan_end] {
         let Some(pl) = r.payload.as_ref().and_then(|p| p.as_object()) else {
             continue;
@@ -592,30 +780,7 @@ pub fn consequences(
             }
             _ => continue,
         };
-        let mut superseded_by = Vec::new();
-        for k in &ledger.receipts[..=scan_end] {
-            if let Some(i) = k
-                .supersedes_receipt_ids
-                .iter()
-                .position(|x| *x == r.receipt_id.to_string())
-            {
-                let claimed = k.supersedes_receipt_hashes.get(i).cloned();
-                let actual = actual_hash_of(r);
-                let verdict = match (&claimed, &actual) {
-                    (Some(c2), Some(a)) if c2 == a => "verified",
-                    (Some(_), Some(_)) => "mismatch",
-                    _ => "unverified",
-                };
-                superseded_by.push(SupersessionClaim {
-                    receipt_id: k.receipt_id.to_string(),
-                    created_at: k.created_at.to_rfc3339(),
-                    actor_id: k.actor_id.clone(),
-                    claimed_hash: claimed,
-                    actual_hash: actual,
-                    verdict: verdict.into(),
-                });
-            }
-        }
+        let superseded_by = collect_supersession_claims(r, &sup_map);
         records.push(ConsequenceRecord {
             receipt_id: r.receipt_id.to_string(),
             created_at: r.created_at.to_rfc3339(),
@@ -634,6 +799,23 @@ pub fn consequences(
         });
     }
     Ok(records)
+}
+
+/// Slice the newest `limit` consequence records while returning `(records, total_matched)`.
+pub fn consequences_tail(
+    ledger: &LoadedLedger,
+    before_receipt_id: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(Vec<ConsequenceRecord>, usize), String> {
+    let mut records = consequences(ledger, before_receipt_id)?;
+    let total_matched = records.len();
+    if let Some(lim) = limit
+        && records.len() > lim
+    {
+        let start = records.len() - lim;
+        records = records.split_off(start);
+    }
+    Ok((records, total_matched))
 }
 
 #[derive(Serialize)]
@@ -1439,5 +1621,225 @@ mod tests {
         let bid = b.receipt_id.to_string();
         let ledger = write_ledger(dir.path(), &[a, b]);
         assert!(lineage_report(&ledger, &bid, Some(&aid)).is_err());
+    }
+
+    fn make_scar_policy(
+        actor: &str,
+        slug: &str,
+        scar_id: &str,
+        extra: Option<serde_json::Value>,
+    ) -> FlowReceipt {
+        let mut pol = FlowReceipt::new_first(
+            actor,
+            "slice2-test",
+            StepType::Execute,
+            EpistemicLabel::Specification,
+            0,
+        );
+        let mut binding = serde_json::json!({
+            "policy_slug": slug,
+            "scar_id": scar_id,
+            "scar_fingerprint": format!("fp-{}", scar_id),
+            "enforcement_surface": "arifOS:8088",
+            "enforcement_ref": format!("/opt/arifos/app/static/scar.json#{}", scar_id),
+            "policy_text": format!("policy for {}", slug),
+        });
+        if let (Some(obj), Some(serde_json::Value::Object(ext))) = (binding.as_object_mut(), extra)
+        {
+            for (k, v) in ext {
+                obj.insert(k, v);
+            }
+        }
+        pol.payload = Some(serde_json::json!({ "scar_binding": binding }));
+        stamp(pol)
+    }
+
+    #[test]
+    fn durable_index_backfill_idempotency_rotation_and_restart_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipts_path = dir.path().join("receipts.jsonl");
+        let scar_index = dir.path().join("scar_policies.jsonl");
+        let gov_index = dir.path().join("gov_events.jsonl");
+
+        let scar_pol =
+            make_scar_policy("333-agi", "deployment-theater-claim-live", "SCAR_003", None);
+        let scar_id = scar_pol.receipt_id.to_string();
+        let routine = stamp(FlowReceipt::new_first(
+            "333-agi",
+            "slice2-test",
+            StepType::Execute,
+            EpistemicLabel::Observation,
+            100,
+        ));
+        let mut gov = FlowReceipt::new_first(
+            "arif",
+            "slice2-test",
+            StepType::Seal,
+            EpistemicLabel::Seal,
+            0,
+        );
+        gov.payload = Some(serde_json::json!({
+            "governance_event": "seal",
+            "verdict": "SEAL",
+            "f13_ack": true,
+        }));
+        let gov = stamp(gov);
+
+        // Migration / backfill input containing authentic scar, routine noise, malformed JSON, and gov event.
+        let stream = format!(
+            "{}\n{{not-valid-json\n{}\n{}\n",
+            serde_json::to_string(&routine).unwrap(),
+            serde_json::to_string(&scar_pol).unwrap(),
+            serde_json::to_string(&gov).unwrap(),
+        );
+        let (scars_added, gov_added) =
+            backfill_indexes_from_reader(std::io::Cursor::new(stream), &scar_index, &gov_index)
+                .unwrap();
+        assert_eq!(scars_added, 1);
+        assert_eq!(gov_added, 1);
+
+        // Idempotent replay: re-ingesting exact same receipt_id must return false and keep count == 1.
+        let mut known_scars = load_index_ids(&scar_index);
+        assert!(!append_to_index_idempotent(&scar_index, &mut known_scars, &scar_pol).unwrap());
+        assert_eq!(known_scars.len(), 1);
+
+        // Simulate log rotation: truncate primary receipts.jsonl to 0 bytes.
+        std::fs::File::create(&receipts_path).unwrap();
+        let ledger_after_rotate =
+            load_durable_or_merged(&scar_index, &receipts_path, None).unwrap();
+        let recovered = scar_policies(&ledger_after_rotate, None).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].receipt_id, scar_id);
+        assert_eq!(recovered[0].scar_id, "SCAR_003");
+        assert_eq!(recovered[0].belief_status, "active");
+
+        // Controlled restart recovery: clear in-memory sets, add a new scar to primary ledger
+        // as if written during deploy, run sync_durable_indexes(), verify replay deduplication.
+        let scar_pol2 = make_scar_policy(
+            "333-agi",
+            "correction-channel-must-be-exercised",
+            "scar-2026-10-06-001",
+            None,
+        );
+        std::fs::write(
+            &receipts_path,
+            format!("{}\n", serde_json::to_string(&scar_pol2).unwrap()),
+        )
+        .unwrap();
+        drop(known_scars);
+        let (reconciled_scars, _) =
+            sync_durable_indexes(&receipts_path, &scar_index, &gov_index).unwrap();
+        assert_eq!(reconciled_scars, 1);
+
+        let mut reloaded_ids = load_index_ids(&scar_index);
+        assert!(!append_to_index_idempotent(&scar_index, &mut reloaded_ids, &scar_pol).unwrap());
+        assert!(!append_to_index_idempotent(&scar_index, &mut reloaded_ids, &scar_pol2).unwrap());
+
+        let ledger_restarted = load_durable_or_merged(&scar_index, &receipts_path, None).unwrap();
+        let policies_restarted = scar_policies(&ledger_restarted, None).unwrap();
+        assert_eq!(policies_restarted.len(), 2);
+
+        let gov_ledger = load_durable_or_merged(&gov_index, &receipts_path, None).unwrap();
+        assert_eq!(gov_events(&gov_ledger, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scar_policies_preserve_supersession_expiry_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipts_path = dir.path().join("receipts.jsonl");
+        let scar_index = dir.path().join("scar_policies.jsonl");
+        let gov_index = dir.path().join("gov_events.jsonl");
+
+        let p_sup = make_scar_policy("333-agi", "old-policy", "SCAR_001", None);
+        let p_sup_id = p_sup.receipt_id.to_string();
+        let p_sup_h = p_sup.jcs_body_hash.clone().unwrap();
+
+        let killer = stamp(
+            FlowReceipt::new_first(
+                "333-agi",
+                "slice2-test",
+                StepType::Seal,
+                EpistemicLabel::Seal,
+                0,
+            )
+            .with_supersedes(vec![p_sup_id], vec![p_sup_h]),
+        );
+
+        let p_exp = make_scar_policy(
+            "333-agi",
+            "expired-policy",
+            "SCAR_002",
+            Some(serde_json::json!({ "expires_at": "2020-01-01T00:00:00Z" })),
+        );
+        let p_rev = make_scar_policy(
+            "333-agi",
+            "revoked-policy",
+            "SCAR_004",
+            Some(serde_json::json!({ "revoked": true })),
+        );
+        let p_act = make_scar_policy("333-agi", "active-policy", "SCAR_003", None);
+
+        let mut scar_ids = HashSet::new();
+        for r in [&p_sup, &killer, &p_exp, &p_rev, &p_act] {
+            if is_scar_index_receipt(r) {
+                append_to_index_idempotent(&scar_index, &mut scar_ids, r).unwrap();
+            }
+        }
+        // Empty primary ledger (rotated)
+        std::fs::File::create(&receipts_path).unwrap();
+        let _ = gov_index;
+
+        let ledger = load_durable_or_merged(&scar_index, &receipts_path, None).unwrap();
+        let out = scar_policies(&ledger, None).unwrap();
+        let by_slug: HashMap<String, String> = out
+            .into_iter()
+            .map(|p| (p.policy_slug, p.belief_status))
+            .collect();
+
+        assert_eq!(
+            by_slug.get("old-policy").map(String::as_str),
+            Some("superseded")
+        );
+        assert_eq!(
+            by_slug.get("expired-policy").map(String::as_str),
+            Some("expired")
+        );
+        assert_eq!(
+            by_slug.get("revoked-policy").map(String::as_str),
+            Some("revoked")
+        );
+        assert_eq!(
+            by_slug.get("active-policy").map(String::as_str),
+            Some("active")
+        );
+    }
+
+    #[test]
+    fn consequences_tail_returns_newest_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut items = Vec::new();
+        for i in 0..5 {
+            let mut r = FlowReceipt::new_first(
+                "333-agi",
+                "s",
+                StepType::Verify,
+                EpistemicLabel::Observation,
+                0,
+            );
+            r.payload = Some(serde_json::json!({
+                "consequence": "VERIFIED_CHANGE",
+                "tool": "edit",
+                "target": format!("file-{}", i),
+                "witness": "test",
+                "exit_code": 0
+            }));
+            items.push(stamp(r));
+        }
+        let ledger = write_ledger(dir.path(), &items);
+        let (tail, total) = consequences_tail(&ledger, None, Some(2)).unwrap();
+        assert_eq!(total, 5);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].claim_slug, "edit:file-3");
+        assert_eq!(tail[1].claim_slug, "edit:file-4");
     }
 }

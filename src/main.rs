@@ -41,7 +41,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::io::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -612,6 +612,10 @@ fn handle_client(
     independence: &Arc<Mutex<IndependenceMonitor>>,
     persist_path: &PathBuf,
     persist_mutex: &Arc<Mutex<()>>,
+    scar_index_path: &Path,
+    gov_index_path: &Path,
+    scar_index_ids: &Arc<Mutex<std::collections::HashSet<String>>>,
+    gov_index_ids: &Arc<Mutex<std::collections::HashSet<String>>>,
     vault_sealer: &Arc<Mutex<Vault999Sealer>>,
     session_tracker: &Arc<Mutex<std::collections::HashMap<String, SessionLastReceipt>>>,
 ) {
@@ -908,9 +912,7 @@ fn handle_client(
     } else if request.starts_with("POST /fq_g") {
         // RG-9 / FQ_G (2026-09-13): institutional metabolism rate —
         // measured LAST. Read-only, full-ledger distributions.
-        match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
-            "/var/lib/arifflow/receipts.jsonl",
-        )) {
+        match arifflow::lineage_query::LoadedLedger::from_path(persist_path.as_path()) {
             Err(e) => http_bad_request(
                 &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)})
                     .to_string(),
@@ -933,27 +935,30 @@ fn handle_client(
                 ),
                 Ok(req) => {
                     let before = req.get("before_receipt_id").and_then(|v| v.as_str());
-                    match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
-                                "/var/lib/arifflow/receipts.jsonl",
-                            )) {
-                                Err(e) => http_bad_request(
-                                    &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
-                                ),
-                                Ok(ledger) => match arifflow::lineage_query::consequences(&ledger, before) {
-                                    Err(e) => http_bad_request(
-                                        &serde_json::json!({"status": "consequences_error", "error": e}).to_string(),
-                                    ),
-                                    Ok(records) => http_ok(
-                                        &serde_json::to_string(&serde_json::json!({
-                                            "schema": "arifflow.consequences/v1",
-                                            "as_of_receipt_id": before,
-                                            "count": records.len(),
-                                            "consequences": records,
-                                        }))
-                                        .unwrap_or_else(|_| "{}".into()),
-                                    ),
-                                },
-                            }
+                    let limit = req
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize);
+                    match arifflow::lineage_query::LoadedLedger::from_path(persist_path.as_path()) {
+                        Err(e) => http_bad_request(
+                            &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
+                        ),
+                        Ok(ledger) => match arifflow::lineage_query::consequences_tail(&ledger, before, limit) {
+                            Err(e) => http_bad_request(
+                                &serde_json::json!({"status": "consequences_error", "error": e}).to_string(),
+                            ),
+                            Ok((records, total_matched)) => http_ok(
+                                &serde_json::to_string(&serde_json::json!({
+                                    "schema": "arifflow.consequences/v1",
+                                    "as_of_receipt_id": before,
+                                    "count": records.len(),
+                                    "total_matched": total_matched,
+                                    "consequences": records,
+                                }))
+                                .unwrap_or_else(|_| "{}".into()),
+                            ),
+                        },
+                    }
                 }
             },
         }
@@ -970,27 +975,29 @@ fn handle_client(
                 ),
                 Ok(req) => {
                     let before = req.get("before_receipt_id").and_then(|v| v.as_str());
-                    match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
-                                "/var/lib/arifflow/receipts.jsonl",
-                            )) {
-                                Err(e) => http_bad_request(
-                                    &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
-                                ),
-                                Ok(ledger) => match arifflow::lineage_query::scar_policies(&ledger, before) {
-                                    Err(e) => http_bad_request(
-                                        &serde_json::json!({"status": "scar_policies_error", "error": e}).to_string(),
-                                    ),
-                                    Ok(policies) => http_ok(
-                                        &serde_json::to_string(&serde_json::json!({
-                                            "schema": "arifflow.scar-policies/v1",
-                                            "as_of_receipt_id": before,
-                                            "count": policies.len(),
-                                            "policies": policies,
-                                        }))
-                                        .unwrap_or_else(|_| "{}".into()),
-                                    ),
-                                },
-                            }
+                    match arifflow::lineage_query::load_durable_or_merged(
+                        scar_index_path,
+                        persist_path.as_path(),
+                        before,
+                    ) {
+                        Err(e) => http_bad_request(
+                            &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
+                        ),
+                        Ok(ledger) => match arifflow::lineage_query::scar_policies(&ledger, before) {
+                            Err(e) => http_bad_request(
+                                &serde_json::json!({"status": "scar_policies_error", "error": e}).to_string(),
+                            ),
+                            Ok(policies) => http_ok(
+                                &serde_json::to_string(&serde_json::json!({
+                                    "schema": "arifflow.scar-policies/v1",
+                                    "as_of_receipt_id": before,
+                                    "count": policies.len(),
+                                    "policies": policies,
+                                }))
+                                .unwrap_or_else(|_| "{}".into()),
+                            ),
+                        },
+                    }
                 }
             },
         }
@@ -1008,27 +1015,29 @@ fn handle_client(
                 ),
                 Ok(req) => {
                     let before = req.get("before_receipt_id").and_then(|v| v.as_str());
-                    match arifflow::lineage_query::LoadedLedger::from_path(std::path::Path::new(
-                                "/var/lib/arifflow/receipts.jsonl",
-                            )) {
-                                Err(e) => http_bad_request(
-                                    &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
-                                ),
-                                Ok(ledger) => match arifflow::lineage_query::gov_events(&ledger, before) {
-                                    Err(e) => http_bad_request(
-                                        &serde_json::json!({"status": "gov_events_error", "error": e}).to_string(),
-                                    ),
-                                    Ok(events) => http_ok(
-                                        &serde_json::to_string(&serde_json::json!({
-                                            "schema": "arifflow.gov-events/v1",
-                                            "as_of_receipt_id": before,
-                                            "count": events.len(),
-                                            "events": events,
-                                        }))
-                                        .unwrap_or_else(|_| "{}".into()),
-                                    ),
-                                },
-                            }
+                    match arifflow::lineage_query::load_durable_or_merged(
+                        gov_index_path,
+                        persist_path.as_path(),
+                        before,
+                    ) {
+                        Err(e) => http_bad_request(
+                            &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
+                        ),
+                        Ok(ledger) => match arifflow::lineage_query::gov_events(&ledger, before) {
+                            Err(e) => http_bad_request(
+                                &serde_json::json!({"status": "gov_events_error", "error": e}).to_string(),
+                            ),
+                            Ok(events) => http_ok(
+                                &serde_json::to_string(&serde_json::json!({
+                                    "schema": "arifflow.gov-events/v1",
+                                    "as_of_receipt_id": before,
+                                    "count": events.len(),
+                                    "events": events,
+                                }))
+                                .unwrap_or_else(|_| "{}".into()),
+                            ),
+                        },
+                    }
                 }
             },
         }
@@ -1048,29 +1057,27 @@ fn handle_client(
                     let target = req.get("receipt_id").and_then(|v| v.as_str());
                     let before = req.get("before_receipt_id").and_then(|v| v.as_str());
                     match target {
-                                None => http_bad_request(
-                                    &serde_json::json!({"status": "invalid", "error": "receipt_id is required"}).to_string(),
+                        None => http_bad_request(
+                            &serde_json::json!({"status": "invalid", "error": "receipt_id is required"}).to_string(),
+                        ),
+                        Some(target) => {
+                            match arifflow::lineage_query::LoadedLedger::from_path(persist_path.as_path()) {
+                                Err(e) => http_bad_request(
+                                    &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
                                 ),
-                                Some(target) => {
-                                    match arifflow::lineage_query::LoadedLedger::from_path(
-                                        std::path::Path::new("/var/lib/arifflow/receipts.jsonl"),
-                                    ) {
-                                        Err(e) => http_bad_request(
-                                            &serde_json::json!({"status": "ledger_unreadable", "error": format!("{}", e)}).to_string(),
-                                        ),
-                                        Ok(ledger) => match arifflow::lineage_query::lineage_report(
-                                            &ledger, target, before,
-                                        ) {
-                                            Err(e) => http_bad_request(
-                                                &serde_json::json!({"status": "lineage_error", "error": e}).to_string(),
-                                            ),
-                                            Ok(report) => http_ok(
-                                                &serde_json::to_string(&report).unwrap_or_else(|_| "{}".into()),
-                                            ),
-                                        },
-                                    }
-                                }
+                                Ok(ledger) => match arifflow::lineage_query::lineage_report(
+                                    &ledger, target, before,
+                                ) {
+                                    Err(e) => http_bad_request(
+                                        &serde_json::json!({"status": "lineage_error", "error": e}).to_string(),
+                                    ),
+                                    Ok(report) => http_ok(
+                                        &serde_json::to_string(&report).unwrap_or_else(|_| "{}".into()),
+                                    ),
+                                },
                             }
+                        }
+                    }
                 }
             },
         }
@@ -1092,7 +1099,22 @@ fn handle_client(
                         // never trusted. Folds spelling shards (333-AGI/333-agi/
                         // opencode/333-AGI → 333-agi) so per-actor FQ is computed
                         // on one key. Subsystem lanes stay distinct.
-                        receipt.actor_id = arifflow::receipt::canonical_actor_id(&receipt.actor_id);
+                        let raw_actor = receipt.actor_id.clone();
+                        receipt.actor_id = arifflow::receipt::canonical_actor_id(&raw_actor);
+                        if receipt.actor_id != raw_actor {
+                            match &mut receipt.payload {
+                                Some(serde_json::Value::Object(map)) => {
+                                    map.entry("_raw_actor_id".to_string())
+                                        .or_insert_with(|| serde_json::Value::String(raw_actor));
+                                }
+                                None => {
+                                    receipt.payload = Some(serde_json::json!({
+                                        "_raw_actor_id": raw_actor
+                                    }));
+                                }
+                                _ => {}
+                            }
+                        }
                         // ── P2/P3 (2026-10-15): derived parentage + mechanical
                         // self-verify stamping, from the daemon's own session
                         // tracking. Linkage substrate today: parent_receipt_ids
@@ -1253,6 +1275,34 @@ fn handle_client(
                                     && let Ok(line) = serde_json::to_string(&receipt)
                                 {
                                     let _ = writeln!(file, "{}", line);
+                                }
+                                if arifflow::lineage_query::is_scar_index_receipt(&receipt)
+                                    && let Ok(mut ids) = scar_index_ids.lock()
+                                    && let Err(e) =
+                                        arifflow::lineage_query::append_to_index_idempotent(
+                                            scar_index_path,
+                                            &mut ids,
+                                            &receipt,
+                                        )
+                                {
+                                    eprintln!(
+                                        "[arifFlow] WARN: scar_policies index append failed for {}: {}",
+                                        receipt.receipt_id, e
+                                    );
+                                }
+                                if arifflow::lineage_query::is_gov_index_receipt(&receipt)
+                                    && let Ok(mut ids) = gov_index_ids.lock()
+                                    && let Err(e) =
+                                        arifflow::lineage_query::append_to_index_idempotent(
+                                            gov_index_path,
+                                            &mut ids,
+                                            &receipt,
+                                        )
+                                {
+                                    eprintln!(
+                                        "[arifFlow] WARN: gov_events index append failed for {}: {}",
+                                        receipt.receipt_id, e
+                                    );
                                 }
                                 // FIX 4 (audit 2026-08-10): chain-validation log line.
                                 eprintln!(
@@ -2044,6 +2094,34 @@ fn daemon_mode() {
     if let Some(parent) = persist_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let persist_dir = persist_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("/var/lib/arifflow"));
+    let scar_index_path = persist_dir.join("scar_policies.jsonl");
+    let gov_index_path = persist_dir.join("gov_events.jsonl");
+    match arifflow::lineage_query::sync_durable_indexes(
+        &persist_path,
+        &scar_index_path,
+        &gov_index_path,
+    ) {
+        Ok((scars_synced, gov_synced)) if scars_synced > 0 || gov_synced > 0 => {
+            eprintln!(
+                "[arifFlow] Reconciled durable indexes on startup: +{} scar_policies, +{} gov_events",
+                scars_synced, gov_synced
+            );
+        }
+        Err(e) => {
+            eprintln!("[arifFlow] WARN: durable index startup sync failed: {}", e);
+        }
+        _ => {}
+    }
+    let scar_index_ids = Arc::new(Mutex::new(arifflow::lineage_query::load_index_ids(
+        &scar_index_path,
+    )));
+    let gov_index_ids = Arc::new(Mutex::new(arifflow::lineage_query::load_index_ids(
+        &gov_index_path,
+    )));
     // Load last N receipts from existing file (if any) into in-memory store
     // IMPORTANT (audit 2026-08-10): load the MOST RECENT receipts, not the first N.
     // Loading the first 1000 of a 1288-line file puts STALE receipts in memory,
@@ -2522,10 +2600,15 @@ fn daemon_mode() {
                         let pp = persist_path.clone();
                         let strt = session_tracker.clone();
                         let pm = persist_mutex.clone();
+                        let sip = scar_index_path.clone();
+                        let gip = gov_index_path.clone();
+                        let sids = scar_index_ids.clone();
+                        let gids = gov_index_ids.clone();
                         let vsl = vault_sealer.clone();
                         std::thread::spawn(move || {
                             handle_client(
-                                s, start, &store, &enf, &vs, &indep, &pp, &pm, &vsl, &strt,
+                                s, start, &store, &enf, &vs, &indep, &pp, &pm, &sip, &gip, &sids,
+                                &gids, &vsl, &strt,
                             );
                         });
                     }
