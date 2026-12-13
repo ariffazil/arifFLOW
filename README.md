@@ -26,11 +26,23 @@ When intelligence is abundant, momentum becomes the disease: agents execute fast
 
 [30-second proof](#30-second-proof) · [What it does](#what-it-does) · [The inheritance layer](#the-inheritance-layer--arifflows-half) · [Current verified state](#current-verified-state) · [Known gaps](#evidence--known-gaps) · [Canon](./ARIFLOW_KERNEL_CANON.md)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ariffazil/arifFLOW/ci.yml?label=CI&style=flat-square)](./.github/workflows/ci.yml)
-[![Authority](https://img.shields.io/badge/authority-METABOLIZE__ONLY-8b7cf6?style=flat-square)](#the-invariant)
-[![Rust](https://img.shields.io/badge/Rust-2024_edition-orange?style=flat-square&logo=rust&logoColor=white)](./Cargo.toml)
-[![Security](https://img.shields.io/badge/security-policy-d4a853?style=flat-square)](./SECURITY.md)
-[![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)](./LICENSE)
+**Declared role** [![Authority: METABOLIZE_ONLY](https://img.shields.io/badge/authority-METABOLIZE__ONLY-8b7cf6?style=flat-square)](#the-invariant) [![Rust edition](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fariffazil/arifFLOW%2Fmain%2FCargo.toml&query=%24.package.edition&label=Rust%20edition&style=flat-square)](./Cargo.toml) [![License: AGPL-3.0 (file)](https://img.shields.io/badge/license-AGPL--3.0%20(see%20LICENSE)-blue?style=flat-square)](./LICENSE)
+
+**Checked by machines** [![CI](https://img.shields.io/github/actions/workflow/status/ariffazil/arifFLOW/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/ariffazil/arifFLOW/actions/workflows/ci.yml) [![Cargo lock](https://img.shields.io/github/actions/workflow/status/ariffazil/arifFLOW/cargo-lock-invariant.yml?branch=main&label=cargo%20lock&style=flat-square)](https://github.com/ariffazil/arifFLOW/actions/workflows/cargo-lock-invariant.yml) [![Issues](https://img.shields.io/github/issues/ariffazil/arifFLOW?style=flat-square)](https://github.com/ariffazil/arifFLOW/issues) [![Pull requests](https://img.shields.io/github/issues-pr/ariffazil/arifFLOW?style=flat-square)](https://github.com/ariffazil/arifFLOW/pulls)
+
+**Repository activity** [![Last commit](https://img.shields.io/github/last-commit/ariffazil/arifFLOW/main?style=flat-square)](https://github.com/ariffazil/arifFLOW/commits/main) [![Commits per month](https://img.shields.io/github/commit-activity/m/ariffazil/arifFLOW?style=flat-square)](https://github.com/ariffazil/arifFLOW/commits/main) [![Top language](https://img.shields.io/github/languages/top/ariffazil/arifFLOW?style=flat-square)](https://github.com/ariffazil/arifFLOW) [![Repo size](https://img.shields.io/github/repo-size/ariffazil/arifFLOW?style=flat-square)](https://github.com/ariffazil/arifFLOW) [![Contributors](https://img.shields.io/github/contributors/ariffazil/arifFLOW?style=flat-square)](https://github.com/ariffazil/arifFLOW/graphs/contributors) [![Forks](https://img.shields.io/github/forks/ariffazil/arifFLOW?style=flat-square)](https://github.com/ariffazil/arifFLOW/forks)
+
+<sub>Declared-role badges state a design limit or the licence text, not a measurement; GitHub itself cannot identify the licence file, so that badge is static. The rest are read live. Live counts are in [Current verified state](#current-verified-state).</sub>
+
+## In 30 seconds
+
+| | |
+|---|---|
+| **The problem** | Agents execute faster than they verify, and nobody notices until the evidence has fallen behind. |
+| **What arifFlow does** | Reads every execute, verify and release receipt, measures the verify-versus-execute pulse (FQ) and signals when truth is not keeping up. |
+| **Who decides** | arifOS judges. arifFlow only measures and gates tempo; it never judges or executes. |
+| **Try it** | `curl -s http://127.0.0.1:7073/health` on the host (read-only). |
+| **What is not proven yet** | That a recorded consequence feeds back into a later decision. That half is measured separately: [The inheritance layer](#the-inheritance-layer--arifflows-half). |
 
 ### The invariant
 
@@ -49,6 +61,12 @@ When intelligence is abundant, momentum becomes the disease: agents execute fast
 Live: `https://arifflow.arif-fazil.com/health` · daemon `:7073` · sister organs [arifOS](https://github.com/ariffazil/arifOS) · [A-FORGE](https://github.com/ariffazil/A-FORGE) · [WELL](https://github.com/ariffazil/WELL) · [FRAME](https://github.com/ariffazil/FRAME) · [CHRON](https://github.com/ariffazil/CHRON)
 
 ---
+
+## Where arifFlow sits in the loop
+
+The federation loop is: human purpose, [arifOS](https://github.com/ariffazil/arifOS#how-the-federation-works) judges, [A-FORGE](https://github.com/ariffazil/A-FORGE#the-loop-with-arifos) executes, then [FRAME](https://github.com/ariffazil/FRAME#where-frame-sits-in-the-loop) and [CHRON](https://github.com/ariffazil/CHRON#where-chron-sits-in-the-loop) check what happened. arifFlow reads the receipts those steps leave behind and measures whether verification is keeping pace with execution.
+
+Observed on the host, 2026-12-13 (`/health`): 1000 receipts held, 25 execute and 31 verify events, verdict `FLOWING`, no barriers. These are counts from the running daemon, not a judgement about whether any single action was right.
 
 ## What works today
 
