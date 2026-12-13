@@ -287,7 +287,7 @@ Disclosure policy and threat model: [`SECURITY.md`](./SECURITY.md).
 
 **DITEMPA BUKAN DIBERI** — Forged, Not Given. *Flow observes. arifOS judges. A-FORGE executes. The pulse never commands.*
 
-<!-- FEDERATION-STANDARD v2026-11-18 START :: 333-AGI audit :: source: live probes + git :: regenerate: re-run probe -->
+<!-- FEDERATION-STANDARD v2026-12-13 START :: 333-AGI federation alignment :: source: earlier audit rows kept as written + live probes 2026-12-13 :: previous: v2026-11-18 333-AGI audit :: source: live probes + git :: regenerate: re-run probe -->
 ## 🔗 Federation Identity (verified 2026-11-18)
 | Field | Value |
 |---|---|
@@ -299,8 +299,10 @@ Disclosure policy and threat model: [`SECURITY.md`](./SECURITY.md).
 | Origin `main` | `f8b1bb3` (`v2026.11.22`) |
 | Public Health | https://arifflow.arif-fazil.com/health (aggregate-only; per-actor redacted) |
 | Rollback | /opt/arifflow/bin/ROLLBACK.md (3-tier) |
-| Flow graph | [FEDERATION.md](https://github.com/ariffazil/AAA/blob/main/FEDERATION.md) — peta semua organ + repo |
-<!-- FEDERATION-STANDARD v2026-11-18 END -->
+| Federation overview | The whole federation in plain language: [arifOS README](https://github.com/ariffazil/arifOS/blob/main/README.md), section "One federation, distinct responsibilities". The ratified boundaries are in [FEDERATION_CONTRACT.md](https://github.com/ariffazil/arifOS/blob/main/FEDERATION_CONTRACT.md). |
+| Agent discovery (A2A) | https://aaa.arif-fazil.com/.well-known/agent.json - AAA owns the federation's single discovery card; no component publishes a competing copy |
+| Flow graph | [FEDERATION_CONTRACT.md](https://github.com/ariffazil/arifOS/blob/main/FEDERATION_CONTRACT.md) section 4 authority chain and section 2 organ map (ratified, public). The older link to AAA's own mirror was not publicly readable (checked 2026-12-13). |
+<!-- FEDERATION-STANDARD v2026-12-13 END -->
 
 
 ---
