@@ -1509,6 +1509,33 @@ pub fn canonical_actor_id(raw: &str) -> String {
         "hermes/",
     ];
 
+    const AUTHORITATIVE_SINGLETONS: &[&str] = &[
+        "a-forge",
+        "arifos",
+        "arifflow",
+        "well",
+        "geox",
+        "wealth",
+        "chron",
+        "aaa",
+        "frame",
+        "fed",
+        "signal",
+        "kabarkan",
+        "qwen-code",
+        "grok-build",
+        "codex",
+        "opencode",
+        "openclaw",
+        "claude-code",
+        "kimi-code",
+        "hermes-asi",
+        "hermes",
+        "forge-bot",
+        "agy",
+        "arif",
+    ];
+
     fn is_agent_id(rem: &str) -> bool {
         if rem.is_empty() || rem.starts_with('/') {
             return false;
@@ -1526,11 +1553,26 @@ pub fn canonical_actor_id(raw: &str) -> String {
         {
             return true;
         }
-        // organs that appear as harness-invoked actors
-        matches!(
-            rem,
-            "a-forge" | "arifos" | "arifflow" | "well" | "geox" | "wealth" | "chron" | "aaa"
-        )
+        AUTHORITATIVE_SINGLETONS.contains(&rem)
+    }
+
+    // Strip redundant `arifos:` namespace prefix ONLY when the remainder (or its
+    // inner harness-stripped target) resolves to an authoritative agent/organ.
+    // Ambiguous/unattributed names (`arifos:unsigned`, `arifos:fake-actor`,
+    // `arifos:ariffazil`, `arifos:f006-edge-probe`) stay untouched.
+    if let Some(rest) = s.strip_prefix("arifos:") {
+        let mut candidate = rest.to_string();
+        for p in HARNESS_PREFIXES {
+            if let Some(inner) = candidate.strip_prefix(p)
+                && is_agent_id(inner)
+            {
+                candidate = inner.to_string();
+                break;
+            }
+        }
+        if is_agent_id(&candidate) {
+            s = candidate;
+        }
     }
 
     // loop-strip: handle at most two stacked prefixes (e.g. hermes/opencode/x)
@@ -1549,7 +1591,17 @@ pub fn canonical_actor_id(raw: &str) -> String {
             break;
         }
     }
-    s
+
+    // Authoritative organ spelling-drift normalization (/root/AGENTS.md & organs.yaml).
+    match s.as_str() {
+        "aforge" => "a-forge".to_string(),
+        "arifos-kernel" => "arifos".to_string(),
+        "frame-organ" => "frame".to_string(),
+        "wealth-organ" => "wealth".to_string(),
+        "well-organ" => "well".to_string(),
+        "geox-organ" => "geox".to_string(),
+        _ => s,
+    }
 }
 
 pub fn verify_chain(receipts: &[FlowReceipt]) -> Result<(), String> {
@@ -1915,6 +1967,52 @@ mod tests {
         assert_eq!(canonical_actor_id("codex:/root"), "codex:/root");
         // unknown harness stays intact
         assert_eq!(canonical_actor_id("some-random/agent"), "some-random/agent");
+    }
+
+    #[test]
+    fn canonical_resolves_authoritative_organ_and_arifos_aliases() {
+        assert_eq!(canonical_actor_id("aforge"), "a-forge");
+        assert_eq!(canonical_actor_id("arifos-kernel"), "arifos");
+        assert_eq!(canonical_actor_id("frame-organ"), "frame");
+        assert_eq!(canonical_actor_id("wealth-organ"), "wealth");
+        assert_eq!(canonical_actor_id("well-organ"), "well");
+        assert_eq!(canonical_actor_id("geox-organ"), "geox");
+
+        assert_eq!(canonical_actor_id("arifos:333-agi"), "333-agi");
+        assert_eq!(canonical_actor_id("arifos:kimi-code/fi-008"), "fi-008");
+        assert_eq!(canonical_actor_id("arifos:qwen-code"), "qwen-code");
+        assert_eq!(canonical_actor_id("arifos:grok-build"), "grok-build");
+        assert_eq!(canonical_actor_id("arifos:arif"), "arif");
+        assert_eq!(canonical_actor_id("arifos:forge-bot"), "forge-bot");
+        assert_eq!(
+            canonical_actor_id("arifos:888-apex/judge-lane"),
+            "888-apex/judge-lane"
+        );
+    }
+
+    #[test]
+    fn canonical_quarantines_ambiguous_and_unattributed_actors() {
+        for raw in [
+            "arifos:unsigned",
+            "unattributed",
+            "arifos:auto-anon",
+            "arifos:fake-actor",
+            "arifos:ariffazil",
+            "arifos:f006-edge-probe",
+            "arifos:wealth-mcp",
+            "arifos:claude-code-kvm8",
+            "claude-fi-002",
+            "codex-fi-005",
+            "arifos:claude/opus-5.5",
+            "arifos:pentest/probe-27159",
+        ] {
+            assert_eq!(
+                canonical_actor_id(raw),
+                raw,
+                "ambiguous actor '{}' must NOT be guessed or merged",
+                raw
+            );
+        }
     }
 
     use std::path::Path;
