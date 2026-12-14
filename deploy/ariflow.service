@@ -3,7 +3,6 @@
 Description=arifFLOW — Federation Metabolism Plane (Rust daemon, 7073)
 After=network-online.target arifos.service
 Wants=network-online.target arifos.service
-Requires=arifos.service
 
 [Service]
 Type=simple
