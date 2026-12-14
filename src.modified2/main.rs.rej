@@ -1,0 +1,92 @@
+--- src/main.rs
++++ src/main.rs
+@@ -746,7 +759,10 @@
+                             serde_json::json!((state.verify_count as f64)
+                                 / (state.execute_count + state.t0_execute_count) as f64)
+                         },
+-                    })),
++                        // ZEN-FIX-1 (2026-12-14): Window semantics for auditability.
++                        "window_size": crate::governance::invariants::ACTOR_FQ_WINDOW,
++                        "window_mode": "rolling",
++                    })),
+                 )
+             })
+             .collect();
+@@ -1126,7 +1144,7 @@
+                             // so a rule nested under `if let Some(last)` would skip
+                             // it entirely. First live run of this rule caught that
+                             // exact bug -- the orphan probe ingested clean.
+-                            let seen_execute =
++                            let session_seen_execute =
+                                 tracker.get(&key).map(|l| l.seen_execute).unwrap_or(false);
+                             if let Some(last) = tracker.get(&key) {
+                                 // P2: derived sequence-parent within session
+@@ -1158,11 +1176,24 @@
+                             // Evaluated OUTSIDE the parentage `if let`, so a
+                             // first-ever receipt in a fresh session is judged
+                             // rather than skipped.
+-                            if receipt.step_type == StepType::Verify && !seen_execute {
++                            //
++                            // ZEN-FIX-1 (2026-12-14): Extended to actor-level.
++                            // A verify is orphaned only if the actor has NEVER executed
++                            // in ANY session. This allows cross-session verifies to count.
++                            // The session-level check is retained for parentage derivation
++                            // and for catching truly malicious actors (balance-verify-*)
++                            // that never execute anywhere.
++                            let canonical_actor = receipt.actor_id.clone(); // already canonicalized above
++                            let actor_has_executed = {
++                                let actor_tracker = actor_execute_tracker.lock().unwrap();
++                                actor_tracker.has_executed.get(&canonical_actor).copied().unwrap_or(false)
++                            };
++                            let seen_execute = session_seen_execute || actor_has_executed;
++                            if receipt.step_type == StepType::Verify && !actor_has_executed {
+                                 receipt.mechanical_self_verify = true;
+                                 eprintln!(
+-                                    "[arifFlow] SESSION-ORPHAN VERIFY: session '{}' has no Execute -- receipt {} cannot CLEAR a hold (excluded from the FQ numerator since P3 2026-11-22 -- counted in excluded_verify_count)",
+-                                    key, receipt.receipt_id
++                                    "[arifFlow] ACTOR-ORPHAN VERIFY: actor '{}' has no Execute in any session -- receipt {} cannot CLEAR a hold (excluded from the FQ numerator -- counted in excluded_verify_count)",
++                                    canonical_actor, receipt.receipt_id
+                                 );
+                             }
+                             tracker.insert(
+@@ -2044,6 +2076,8 @@
+         String,
+         SessionLastReceipt,
+     >::new()));
++    // ZEN-FIX-1 (2026-12-14): Per-actor execute tracker for cross-session verify counting.
++    let actor_execute_tracker = Arc::new(Mutex::new(ActorExecuteTracker::default()));
+     // -- QG.V0.3 VECTOR ENGINE (2026-08-14) --
+     let vector_store = Arc::new(Mutex::new(VectorStore::new()));
+     let independence = Arc::new(Mutex::new(IndependenceMonitor::new(200)));
+@@ -2124,13 +2158,30 @@
+             enf.actors.len()
+         );
+ 
++        // ZEN-FIX-1 (2026-12-14): Seed the per-actor execute tracker.
++        {
++            let mut actor_tracker = actor_execute_tracker.lock().unwrap();
++            for receipt in store.all() {
++                let canonical_actor = arifflow::receipt::canonical_actor_id(&receipt.actor_id);
++                if receipt.step_type == StepType::Execute {
++                    actor_tracker.has_executed.insert(canonical_actor, true);
++                }
++            }
++            let actors_with_exec = actor_tracker.has_executed.values().filter(|&&v| v).count();
++            eprintln!(
++                "[arifFlow] Seeded actor execute tracker: {} actors tracked ({} with Execute history)",
++                actor_tracker.has_executed.len(),
++                actors_with_exec
++            );
++        }
++
+         // [F13 2026-10-20] Seed the session-orphan tracker's Execute history.
+         //
+         // The orphan rule asks "has this session EVER executed?". After a
+         // restart the tracker is empty, so the first Verify in ANY session would
+         // look orphaned and be refused -- re-breaking the A-FORGE case this rule
+         // was written to fix. Replaying the persisted receipts restores the
+-        // per-session Execute history so the question is answerable again.
++        // per-session Execute history so the question is answerable again (for parentage).
+         {
+             let mut tracker = session_tracker.lock().unwrap();
+             for receipt in store.all() {

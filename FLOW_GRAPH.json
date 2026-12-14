@@ -21,6 +21,12 @@
       "instrument": "ariffazil/arifOS :: scripts/measure_inheritance.py",
       "recipe": "python3 scripts/measure_inheritance.py --json",
       "snapshot_timestamp": "2026-11-28T19:25:16Z"
+    },
+    "flow_wire_update": {
+      "at": "2026-12-13T22:53:12.276005+00:00",
+      "actor": "agy (FI-009)",
+      "scope": "kabarkan node + flow_receipt_edges for fed, signal, kabarkan wired to arifFlow :7073/ingest",
+      "evidence": "GET http://127.0.0.1:7073/health fq.per_actor contains fed, signal, kabarkan; /var/lib/arifflow/receipts.jsonl persisted"
     }
   },
   "artifact": "arifOS federation file+flow graph (derived view)",
@@ -336,6 +342,20 @@
         }
       },
       "note": "not drawn as per-organ edges: organs.yaml declares no DATA-plane dependencies; inventing them would violate 'every edge carries real data or authority'"
+    },
+    {
+      "id": "kabarkan",
+      "label": "KABARKAN",
+      "class": "CORE",
+      "port": 18902,
+      "units": [
+        "kabarkan-health.service",
+        "kabarkan-worker.service"
+      ],
+      "state": "LIVE",
+      "ceiling": "INGEST_AND_PERSIST_ONLY",
+      "role": "telemetry_plane",
+      "note": "NATS kabarkan-ingest -> Postgres observability.observations; health :18902 observed by FRAME"
     }
   ],
   "file_edges": [
@@ -689,13 +709,13 @@
         "overlay QWEN.md :18095/:18101 rows + Seal B line corrected; witness PASS",
         "started + verified: POST :18101/synthesize -> {status:SYNTHESIZED, engine:fed:i-arif, latency_ms:1992}; :18095 still github bridge"
       ],
-      "note": "zero live consumers of /synthesize found in estate — capability restored, gateway wire-in still a spec"
+      "note": "zero live consumers of /synthesize found in estate \u2014 capability restored, gateway wire-in still a spec"
     },
     {
       "id": "D2",
       "severity": "RESOLVED_DOC",
       "claim": ":4000 = KVM8 HAProxy -> KVM4 litellm [fi003 overlay QWEN.md]",
-      "reality": "live config already correct: litellm-federation.service drop-in override runs docker litellm --port 4013 (network host); haproxy primary 127.0.0.1:4013, KVM4 backup. No stale twin — my phantom-twin hypothesis RETRACTED.",
+      "reality": "live config already correct: litellm-federation.service drop-in override runs docker litellm --port 4013 (network host); haproxy primary 127.0.0.1:4013, KVM4 backup. No stale twin \u2014 my phantom-twin hypothesis RETRACTED.",
       "fix_2026_10_02": [
         "overlay QWEN.md :4000 row corrected to local-primary/KVM4-backup"
       ],
@@ -709,7 +729,7 @@
       "id": "D3",
       "severity": "RETRACTED_x2_PLUS_F13_ACT",
       "claim": "arifOS :8088 degraded; GEOX degraded",
-      "reality": "RETRACTED. First-party probes 2026-10-02: arifOS status=healthy degraded_reasons=[]; GEOX status=healthy kernel_verdict=HOLD (constitutional posture, not health failure). Original claim came from a 2026-10-01 scout probe published without re-verification. WELL remains degraded BY DESIGN: reasons sovereign_state_unknown + human_injection_required, freshness expired (>4h stale_after 14400s); the fix is an F13 human injection via the sanctioned manual-capture lane — agent fabrication of human state would violate dignity/zero-lie.",
+      "reality": "RETRACTED. First-party probes 2026-10-02: arifOS status=healthy degraded_reasons=[]; GEOX status=healthy kernel_verdict=HOLD (constitutional posture, not health failure). Original claim came from a 2026-10-01 scout probe published without re-verification. WELL remains degraded BY DESIGN: reasons sovereign_state_unknown + human_injection_required, freshness expired (>4h stale_after 14400s); the fix is an F13 human injection via the sanctioned manual-capture lane \u2014 agent fabrication of human state would violate dignity/zero-lie.",
       "supersedes": "2026-10-01 artifact claim D3"
     },
     {
@@ -743,7 +763,7 @@
         "arifOS scripts/measure_inheritance.py 2026-11-29"
       ],
       "fix_2026_11_29": [
-        "instrument the 'a prior consequence was recalled AND changed this verdict' signal at the judge boundary — this is the CSI numerator",
+        "instrument the 'a prior consequence was recalled AND changed this verdict' signal at the judge boundary \u2014 this is the CSI numerator",
         "classify detection codes by failure type instead of echoing the verdict plus two zeros",
         "bind a consequence to its scar at record time so policies are not orphaned from their cause"
       ],
@@ -755,11 +775,11 @@
     "did NOT write into /root/AAA/governance/ or /root/AAA/federation/",
     "did NOT mutate any organ, unit, config, or SOT",
     "did NOT fix the drifts (reported; fixes are reversible and in BUILD lane on request)",
-    "did NOT regenerate the 2026-10-01 file_edges / kernel_import_edges / systemd_edges derivation on 2026-11-29 — only the inheritance_loop segment was re-measured"
+    "did NOT regenerate the 2026-10-01 file_edges / kernel_import_edges / systemd_edges derivation on 2026-11-29 \u2014 only the inheritance_loop segment was re-measured"
   ],
   "inheritance_loop": {
     "purpose": "The graphs above say who MAY act and where work travels. This one asks the other question: does a recorded consequence come back and change a LATER decision? Storage exists; transmission is the open link.",
-    "status": "PARTIAL — storage broad, transmission narrow, last link unwitnessed",
+    "status": "PARTIAL \u2014 storage broad, transmission narrow, last link unwitnessed",
     "measured_at": "2026-11-28T19:25:16Z",
     "measured_on": "KVM8 100.64.0.2",
     "actor": "333-AGI (FI-001, BUILD lane)",
@@ -769,11 +789,11 @@
       "recipe": "python3 scripts/measure_inheritance.py --json",
       "read_only": true,
       "reads": [
-        "/var/lib/arifos/apex_metrics.db (sqlite, mode=ro) — governed_events",
-        "/opt/arifos/app/static/scar.json — institutional scar store",
-        "POST http://127.0.0.1:7073/scar_policies — consequence policies",
-        "POST http://127.0.0.1:7073/gov_events — arifFlow governance events",
-        "POST http://127.0.0.1:7073/fq_graph — ledger shape + latency"
+        "/var/lib/arifos/apex_metrics.db (sqlite, mode=ro) \u2014 governed_events",
+        "/opt/arifos/app/static/scar.json \u2014 institutional scar store",
+        "POST http://127.0.0.1:7073/scar_policies \u2014 consequence policies",
+        "POST http://127.0.0.1:7073/gov_events \u2014 arifFlow governance events",
+        "POST http://127.0.0.1:7073/fq_graph \u2014 ledger shape + latency"
       ]
     },
     "links": [
@@ -817,7 +837,7 @@
         "id": "policy_enforced",
         "owner": "arifOS + A-FORGE",
         "status": "ABSENT",
-        "evidence": "no surface records 'a prior consequence was recalled and changed this verdict' — the CSI numerator has no signal"
+        "evidence": "no surface records 'a prior consequence was recalled and changed this verdict' \u2014 the CSI numerator has no signal"
       }
     ],
     "ledger_arity": {
@@ -840,7 +860,7 @@
       "numerator": "no surface records 'a prior consequence was recalled and changed this verdict'",
       "denominator_proxy": "count of non-verdict failure classes recorded in governed_events",
       "denominator_proxy_value": 0,
-      "in_tree_equivalent": "arifOS tests/agentic_conformance/metrics.py :: compute_scar_effectiveness(prevented_repeat_failures, prior_sealed_failure_modes) — identical ratio, proven only against in-memory mock agents"
+      "in_tree_equivalent": "arifOS tests/agentic_conformance/metrics.py :: compute_scar_effectiveness(prevented_repeat_failures, prior_sealed_failure_modes) \u2014 identical ratio, proven only against in-memory mock agents"
     },
     "open_proposals": {
       "note": "Candidate owners for the inheritance layer. Moving a role between organs moves authority; these are recorded, NOT ratified. Current ceilings stand.",
@@ -872,5 +892,56 @@
         }
       ]
     }
-  }
+  },
+  "flow_receipt_edges": [
+    {
+      "id": "fed->arifflow",
+      "source": "fed",
+      "target": "arifflow",
+      "edge_type": "RECEIPT",
+      "endpoint": "http://127.0.0.1:7073/ingest",
+      "actor_id": "fed",
+      "step_type": "Route",
+      "chain_state": "/root/.local/share/arifos/fed_flow_chain.json",
+      "origin_file": "/root/AAA/scripts/fed_router.py"
+    },
+    {
+      "id": "signal->arifflow",
+      "source": "signal",
+      "target": "arifflow",
+      "edge_type": "RECEIPT",
+      "endpoint": "http://127.0.0.1:7073/ingest",
+      "actor_id": "signal",
+      "step_type": "Route",
+      "chain_state": "/opt/signal/app/.flow_chain.json",
+      "origin_file": "/opt/signal/app/signal_organ/flow_emit.py"
+    },
+    {
+      "id": "kabarkan->arifflow",
+      "source": "kabarkan",
+      "target": "arifflow",
+      "edge_type": "RECEIPT",
+      "endpoint": "http://127.0.0.1:7073/ingest",
+      "actor_id": "kabarkan",
+      "step_type": "Route",
+      "chain_state": "in-memory (_FLOW_CHAIN_STATE)",
+      "origin_file": "/root/scripts/kabarkan_health_server.py"
+    },
+    {
+      "id": "signal->kabarkan",
+      "source": "signal",
+      "target": "kabarkan",
+      "edge_type": "FLOW",
+      "origin_file": "/opt/signal/app/signal_organ/kabarkan.py",
+      "note": "Chambers 4-6 outbound governed broadcast"
+    },
+    {
+      "id": "kabarkan->frame",
+      "source": "kabarkan",
+      "target": "frame",
+      "edge_type": "EVIDENCE",
+      "endpoint": "http://127.0.0.1:18902/health",
+      "origin_file": "/root/scripts/kabarkan_health_server.py"
+    }
+  ]
 }
