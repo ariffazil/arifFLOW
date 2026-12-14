@@ -19,7 +19,8 @@ pub use cooling::{Convergence, CoolingEntry, CoolingLedger, CoolingSummary, Drif
 pub use entity_class::{ActorClass, ClassDeclaration, ClassRegistry, DeclarationSource};
 pub use invariants::{
     ActorFlowState, EnforcerAction, FlowInvariant, FqThresholds, HoldRecord, InvariantCheck,
-    InvariantEnforcer, InvariantReport, InvariantStatus, federation_fq_aggregate, now_ns,
+    InvariantEnforcer, InvariantReport, InvariantStatus, federation_fq_aggregate,
+    federation_unmeasured_executing_actors, now_ns,
 };
 pub use kabarkan::KabarkanTracer;
 pub use kabarkan_fq::{

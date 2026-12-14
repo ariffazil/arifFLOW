@@ -28,7 +28,9 @@ use arifflow::channel::ChannelMode;
 use arifflow::governance::HoldRecord;
 use arifflow::governance::Vault999Sealer;
 use arifflow::governance::entity_class::ClassRegistry;
-use arifflow::governance::invariants::{InvariantEnforcer, federation_fq_aggregate};
+use arifflow::governance::invariants::{
+    InvariantEnforcer, federation_fq_aggregate, federation_unmeasured_executing_actors,
+};
 use arifflow::receipt::{
     ExplanationClass, FLOW_CODE_EXPLANATION_CLASS_INELIGIBLE, FLOW_INVARIANT_EXPLANATION_CLASS,
     FlowReceipt, ReceiptStore, StepType,
@@ -639,7 +641,20 @@ fn handle_client(
         // declarations), never by a name deny-list — a name is
         // caller-supplied and therefore spoofable. No validated
         // classification → the actor COUNTS (fail-closed).
-        let fed_quotient: Option<f64> = federation_fq_aggregate(&enf.actors).or(fq.quotient);
+        let fed_aggregate: Option<f64> = federation_fq_aggregate(&enf.actors);
+        let fed_quotient: Option<f64> = fed_aggregate.or(fq.quotient);
+        // [FI-002 2026-12-14] Say which number was published. Before this, the
+        // actor aggregate and the pool fallback shared one field with no label,
+        // so 0.04 (gated aggregate) and 1.13 (pool) read as one contradictory
+        // instrument. Reporting only: no hold, throttle or verdict changes.
+        let fed_quotient_source = if fed_aggregate.is_some() {
+            "actor_aggregate"
+        } else if fq.quotient.is_some() {
+            "pool_fallback"
+        } else {
+            "unmeasured"
+        };
+        let fed_unmeasured_executing = federation_unmeasured_executing_actors(&enf.actors);
 
         // Inject live FQ into the vector engine (MEASURE·LIVE)
         vs.inject_fq(fed_quotient);
@@ -798,6 +813,8 @@ fn handle_client(
                     "diagnosis": diagnosis_label,
                     "fq": {
                         "quotient": fed_quotient,
+                        "quotient_source": fed_quotient_source,
+                        "unmeasured_executing_actors": fed_unmeasured_executing,
                         "raw_pool_quotient": fq.quotient,
                         "rollup_formula": "minimum_gated_harmonic_mean",
                         "legacy_verdict": format!("{}", fq.verdict),

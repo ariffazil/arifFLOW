@@ -652,6 +652,26 @@ pub fn federation_fq_aggregate(actors: &BTreeMap<String, ActorFlowState>) -> Opt
     }
 }
 
+/// Actors that count toward the federation aggregate and executed in the window
+/// but have no measured quotient (verify side zero or below the measurement
+/// floor). `federation_fq_aggregate` leaves them out by the v2.1 rule
+/// ("undefined, not 0"). Each one is already HELD individually. This list
+/// exists so the published federation number can say who it does not cover.
+/// Reporting only: it changes no aggregate, hold, throttle or verdict.
+pub fn federation_unmeasured_executing_actors(
+    actors: &BTreeMap<String, ActorFlowState>,
+) -> Vec<String> {
+    actors
+        .iter()
+        .filter(|(_, state)| {
+            state.actor_class.counts_toward_federation_aggregate()
+                && state.execute_count > 0
+                && state.quotient.is_none()
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 impl InvariantEnforcer {
     pub fn new(thresholds: FqThresholds) -> Self {
         Self {
@@ -1581,6 +1601,34 @@ mod tests {
                 500_000,
             ));
         }
+    }
+
+    /// An executing actor with zero verifies has no quotient, so the aggregate
+    /// skips it (v2.1). It must appear in the unmeasured list so the published
+    /// number cannot hide it. The aggregate value itself is unchanged.
+    #[test]
+    fn test_unmeasured_executing_actor_is_listed_not_scored() {
+        let mut enf = InvariantEnforcer::default();
+        ingest_healthy(&mut enf, "healthy");
+        for _ in 0..3 {
+            enf.ingest(&FlowReceipt::new_first(
+                "silent",
+                "s-silent",
+                StepType::Execute,
+                EpistemicLabel::Observation,
+                1_000_000,
+            ));
+        }
+        let before = federation_fq_aggregate(&enf.actors);
+        assert!(enf.actors.get("silent").unwrap().quotient.is_none());
+        assert_eq!(
+            federation_unmeasured_executing_actors(&enf.actors),
+            vec!["silent".to_string()]
+        );
+        let mut only_healthy = InvariantEnforcer::default();
+        ingest_healthy(&mut only_healthy, "healthy");
+        assert_eq!(before, federation_fq_aggregate(&only_healthy.actors));
+        assert!(federation_unmeasured_executing_actors(&only_healthy.actors).is_empty());
     }
 
     /// (a) An ordinary actor literally named "test" with low FQ IS included:
