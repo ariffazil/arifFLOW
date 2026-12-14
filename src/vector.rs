@@ -696,10 +696,12 @@ impl IndependenceMonitor {
         }
     }
 
-    /// Pairwise |ρ| between dimensions; returns pairs exceeding the collapse
-    /// threshold (0.85) that ALSO reached pathological while the other stayed
-    /// healthy — the full independence test.
-    pub fn collapse_pairs(&self) -> Vec<(Dimension, Dimension, f64)> {
+    /// All wired pairs whose Pearson |ρ| exceeds the 0.85 threshold — the raw
+    /// observability denominator. This is CORRELATION, not collapse: two
+    /// dimensions can move together perfectly and both be healthy. Kept
+    /// separate from `collapse_pairs` so the signal stays visible without
+    /// overstating it as an independence failure.
+    pub fn correlated_pairs(&self) -> Vec<(Dimension, Dimension, f64)> {
         let dims = [
             Dimension::Fq,
             Dimension::G,
@@ -725,6 +727,51 @@ impl IndependenceMonitor {
         }
         out
     }
+
+    /// The INV-3 independence test proper. A high-correlation pair is a
+    /// COLLAPSE only when (1) exactly one dimension is currently pathological
+    /// (latest recorded health < 0.5) while the other is healthy (>= 0.5) — a
+    /// bad dimension dragging a good one — and (2) the pair is not
+    /// structurally coupled (see `STRUCTURAL_PAIRS`). Two co-varying HEALTHY
+    /// dims, and one-producer coordinate pairs, are correlations not collapses.
+    /// (defect #1, measured 2026-12-11: g↔j ρ=-1.0, both healthy, was
+    /// mislabelled a collapse.)
+    pub fn collapse_pairs(&self) -> Vec<(Dimension, Dimension, f64)> {
+        self.correlated_pairs()
+            .into_iter()
+            .filter(|(d1, d2, _r)| {
+                if structurally_coupled(*d1, *d2) {
+                    return false;
+                }
+                let d1_patho = self
+                    .history
+                    .get(d1)
+                    .and_then(|v| v.last())
+                    .is_some_and(|v| *v < 0.5);
+                let d2_patho = self
+                    .history
+                    .get(d2)
+                    .and_then(|v| v.last())
+                    .is_some_and(|v| *v < 0.5);
+                d1_patho ^ d2_patho
+            })
+            .collect()
+    }
+}
+
+/// Pairs that are two coordinates of ONE producer's output, so their
+/// correlation is structural collinearity, never an independence state.
+/// `g` and `j` are both emitted by A-FORGE `forge_evaluate` (g = apex
+/// G = (A·P·E·X)^(1/4), j = authorization residual). Correlating them is
+/// producer ↔ transform(producer) — the same category error the spec flags
+/// for τ (§1.1, INV-11). Single source for the filter and the /health
+/// disclosure.
+pub const STRUCTURAL_PAIRS: &[(Dimension, Dimension)] = &[(Dimension::G, Dimension::J)];
+
+fn structurally_coupled(a: Dimension, b: Dimension) -> bool {
+    STRUCTURAL_PAIRS
+        .iter()
+        .any(|(x, y)| (*x == a && *y == b) || (*x == b && *y == a))
 }
 
 fn pearson(a: &[f64], b: &[f64]) -> f64 {
@@ -744,10 +791,17 @@ fn pearson(a: &[f64], b: &[f64]) -> f64 {
         da += x * x;
         db += y * y;
     }
-    // Constant series: no variance → not a collapse. Exact == 0.0 is not
-    // enough — ten copies of 0.9f64 leave a residual that yields ρ=1.0
-    // on identical constants (INV-3 false fire, 2026-08-18).
-    if da < 1e-12 || db < 1e-12 {
+    // Near-constant series: repeated /health polling on an almost-flat health
+    // scalar (std ~1e-4) must not manufacture a spurious ±1.0 correlation
+    // (INV-3 false-fire class, 2026-08-18). Gate on STANDARD DEVIATION of the
+    // band-normalized readings — a fixed sum-of-squares threshold (da) would
+    // drift with window length n, so the guard is unit-honest here. Below
+    // MIN_STD there is no trajectory to correlate: return 0.0 (absence of
+    // signal, not a collapse claim).
+    const MIN_STD: f64 = 1e-3;
+    let var_a = da / n;
+    let var_b = db / n;
+    if var_a.sqrt() < MIN_STD || var_b.sqrt() < MIN_STD {
         0.0
     } else {
         num / (da.sqrt() * db.sqrt())
@@ -1280,14 +1334,83 @@ mod tests {
         }
         let pairs2 = mon2.collapse_pairs();
         assert!(
-            pairs2.iter().any(|(a, b, r)| {
+            pairs2.is_empty(),
+            "two HEALTHY co-varying dims (lockstep G/W3, both >=0.5) must \
+             NOT be a collapse — INV-3 fires only when ONE is pathological: {:?}",
+            pairs2
+        );
+
+        // Positive control (defect #1 contract): a genuinely pathological dim
+        // co-varying with a healthy one IS a collapse (a bad dim drags a good
+        // one). G stays <0.5 (latest 0.48) while W3 stays >=0.5 (latest 0.87),
+        // both strictly increasing → ρ=+1.0, one pathological → must fire.
+        let mut mon3 = IndependenceMonitor::new(10);
+        let mut vs3 = VectorStore::new();
+        for i in 0..10 {
+            vs3.tick();
+            let gv = 0.30 + (i as f64) * 0.02; // 0.30..=0.48 → pathological
+            let wv = 0.60 + (i as f64) * 0.03; // 0.60..=0.87 → healthy
+            vs3.ingest(
+                Dimension::G,
+                gv,
+                Epistemology::Witness,
+                "e",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::W3,
+                wv,
+                Epistemology::Witness,
+                "w",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::J,
+                0.3,
+                Epistemology::Measure,
+                "a",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::CDark,
+                0.2,
+                Epistemology::Measure,
+                "e",
+                "A-FORGE",
+                true,
+            );
+            vs3.ingest(
+                Dimension::DS,
+                -0.05,
+                Epistemology::Measure,
+                "e",
+                "arifFlow",
+                true,
+            );
+            vs3.ingest(
+                Dimension::Omega0,
+                0.04,
+                Epistemology::Feel,
+                "h",
+                "333-AGI",
+                true,
+            );
+            vs3.inject_fq(Some(1.0));
+            mon3.record(&vs3);
+        }
+        let pairs3 = mon3.collapse_pairs();
+        assert!(
+            pairs3.iter().any(|(a, b, r)| {
                 matches!(
                     (*a, *b),
                     (Dimension::G, Dimension::W3) | (Dimension::W3, Dimension::G)
                 ) && r.abs() > 0.85
             }),
-            "lockstep G/W3 raw motion should collapse: {:?}",
-            pairs2
+            "pathological G + healthy W3 co-moving must collapse: {:?}",
+            pairs3
         );
     }
 
@@ -1296,6 +1419,119 @@ mod tests {
     // Spec §9 STEPs are individually approved by ARIF. Until a STEP ships,
     // its dimension is unwired. Unwired dims must NOT be diagnosed as
     // pathology — they are pending ARIF approval, not broken.
+
+    #[test]
+    fn test_correlated_vs_collapse_split() {
+        // (a) The live g↔j shape: two HEALTHY dims whose band-normalized
+        // samples move in opposite directions (ρ≈-1). Correlation must be
+        // VISIBLE in correlated_pairs, but it is NOT a collapse (neither
+        // pathological). G raw rises (band = clamp, rises); J raw rises so its
+        // reciprocal band 0.6/|J| falls → anti-correlated.
+        let mut mon = IndependenceMonitor::new(10);
+        let mut vs = VectorStore::new();
+        for i in 0..10 {
+            vs.tick();
+            let gv = 0.81 + (i as f64) * 0.01; // band up, healthy
+            let jv = 0.62 + (i as f64) * 0.01; // band 0.968..=0.845 down, healthy
+            vs.ingest(
+                Dimension::G,
+                gv,
+                Epistemology::Witness,
+                "e",
+                "A-FORGE",
+                true,
+            );
+            vs.ingest(
+                Dimension::J,
+                jv,
+                Epistemology::Measure,
+                "a",
+                "A-FORGE",
+                true,
+            );
+            vs.inject_fq(Some(1.0));
+            mon.record(&vs);
+        }
+        let has_gj = |v: &[(Dimension, Dimension, f64)]| {
+            v.iter().any(|(a, b, r)| {
+                matches!(
+                    (*a, *b),
+                    (Dimension::G, Dimension::J) | (Dimension::J, Dimension::G)
+                ) && r.abs() > 0.85
+            })
+        };
+        assert!(
+            has_gj(&mon.correlated_pairs()),
+            "g↔j high correlation must stay VISIBLE: {:?}",
+            mon.correlated_pairs()
+        );
+        assert!(
+            !has_gj(&mon.collapse_pairs()),
+            "g↔j both healthy must NOT be a collapse: {:?}",
+            mon.collapse_pairs()
+        );
+
+        // (b) Structural exclusion does real work: G pathological + J healthy
+        // alone passes the XOR pathology test, but (G,J) is producer-collinear
+        // and must still be excluded from collapse_pairs.
+        let mut mon2 = IndependenceMonitor::new(10);
+        let mut vs2 = VectorStore::new();
+        for i in 0..10 {
+            vs2.tick();
+            let gv = 0.30 + (i as f64) * 0.02; // pathological, band up
+            let jv = 0.62 + (i as f64) * 0.01; // healthy, band down → anti
+            vs2.ingest(
+                Dimension::G,
+                gv,
+                Epistemology::Witness,
+                "e",
+                "A-FORGE",
+                true,
+            );
+            vs2.ingest(
+                Dimension::J,
+                jv,
+                Epistemology::Measure,
+                "a",
+                "A-FORGE",
+                true,
+            );
+            vs2.inject_fq(Some(1.0));
+            mon2.record(&vs2);
+        }
+        assert!(
+            has_gj(&mon2.correlated_pairs()),
+            "structural g↔j must still show in correlated_pairs: {:?}",
+            mon2.correlated_pairs()
+        );
+        assert!(
+            !has_gj(&mon2.collapse_pairs()),
+            "structurally coupled (g,j) excluded from collapse even when G pathological: {:?}",
+            mon2.collapse_pairs()
+        );
+    }
+
+    #[test]
+    fn test_pearson_suppresses_micro_noise() {
+        // Two near-flat series (std << MIN_STD=1e-3) with tiny opposite
+        // wiggles — the /health-polling shape that used to yield spurious
+        // ±1.0. Must read 0.0 (absence of signal), not a fake correlation.
+        let a: Vec<f64> = (0..100).map(|i| 0.9000 + (i as f64) * 1e-6).collect();
+        let b: Vec<f64> = (0..100).map(|i| 0.8000 - (i as f64) * 1e-6).collect();
+        assert_eq!(
+            pearson(&a, &b),
+            0.0,
+            "micro-noise must not be a correlation"
+        );
+
+        // Sanity: a real trajectory still correlates (anti-correlated here).
+        let c: Vec<f64> = (0..100).map(|i| 0.2 + (i as f64) * 0.005).collect();
+        let d: Vec<f64> = (0..100).map(|i| 0.8 - (i as f64) * 0.005).collect();
+        assert!(
+            pearson(&c, &d) < -0.99,
+            "real anti-trajectory must correlate"
+        );
+    }
 
     #[test]
     fn test_is_wired_distinguishes_unwired_from_wired() {

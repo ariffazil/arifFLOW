@@ -788,6 +788,17 @@ fn handle_client(
         } else {
             primary_pathology.clone()
         };
+        let correlated_pairs: Vec<serde_json::Value> = indep
+            .correlated_pairs()
+            .iter()
+            .map(|(a, b, r)| {
+                serde_json::json!({
+                    "dim_a": a.code(),
+                    "dim_b": b.code(),
+                    "pearson": (r * 100.0).round() / 100.0,
+                })
+            })
+            .collect();
         let collapse_pairs: Vec<serde_json::Value> = indep
             .collapse_pairs()
             .iter()
@@ -798,6 +809,10 @@ fn handle_client(
                     "pearson": (r * 100.0).round() / 100.0,
                 })
             })
+            .collect();
+        let structural_exclusions: Vec<serde_json::Value> = arifflow::vector::STRUCTURAL_PAIRS
+            .iter()
+            .map(|(a, b)| serde_json::json!([a.code(), b.code()]))
             .collect();
 
         let body = serde_json::json!({
@@ -849,7 +864,9 @@ fn handle_client(
                         },
                         "dimensions": vector_state,
                         "independence": {
+                            "correlated_pairs": correlated_pairs,
                             "collapse_pairs": collapse_pairs,
+                            "structural_exclusions": structural_exclusions,
                             "monitored": "INV-3 |ρ| ≤ 0.85",
                         },
                         "ontology": {
