@@ -1094,6 +1094,13 @@ fn handle_client(
     } else if request.starts_with("POST /ingest") {
         match extract_body(&request) {
             Some(raw_json) => {
+                let unknown = arifflow::receipt::unknown_receipt_fields(raw_json.trim());
+                if !unknown.is_empty() {
+                    eprintln!(
+                        "[arifFlow] WARN unknown FlowReceipt fields (accepted): {:?}",
+                        unknown
+                    );
+                }
                 match arifflow::grammar::witness_gate(raw_json.trim()).and_then(|_| {
                     serde_json::from_str::<FlowReceipt>(raw_json.trim()).map_err(|e| e.to_string())
                 }) {

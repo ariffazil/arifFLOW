@@ -955,6 +955,19 @@ impl FlowQuotient {
 
 /// The unit atom of governed flow.
 ///
+/// OutcomeClass — matches A-FORGE `OutcomeClass` enum (UNKNOWN_OUTCOME v1).
+/// Additive + backward compatible: omitted from serialization when `None` so
+/// legacy receipt hashes remain byte-stable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum OutcomeClass {
+    Success,
+    Failure,
+    UnknownOutcome,
+    Recovery,
+    Denied,
+}
+
 /// Every hop, every execute, every verify, every cool — recorded in an
 /// immutable, chained, Merkle-anchored receipt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1147,9 +1160,77 @@ pub struct FlowReceipt {
     /// history is never retro-invalidated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explanation_schema: Option<String>,
+    /// Typed execution outcome class sent by A-FORGE (`SUCCESS`, `FAILURE`,
+    /// `UNKNOWN_OUTCOME`, `RECOVERY`, `DENIED`). Additive: absent in legacy
+    /// receipts and omitted when `None` so legacy hash chains stay byte-stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_class: Option<OutcomeClass>,
+}
+
+/// Return sorted unknown top-level JSON field names on a raw `FlowReceipt`
+/// payload. Non-object or malformed JSON returns an empty list (caller handles
+/// parse errors separately). Used to log schema drift WITHOUT rejecting valid
+/// receipts (no `#[serde(deny_unknown_fields)]`).
+pub fn unknown_receipt_fields(raw_json: &str) -> Vec<String> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw_json)
+    else {
+        return Vec::new();
+    };
+    let mut unknown: Vec<String> = map
+        .keys()
+        .filter(|k| !FlowReceipt::KNOWN_FIELDS.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown
 }
 
 impl FlowReceipt {
+    /// Complete list of known serialized top-level field names on `FlowReceipt`.
+    pub const KNOWN_FIELDS: &'static [&'static str] = &[
+        "receipt_id",
+        "previous_receipt_hash",
+        "created_at",
+        "actor_id",
+        "session_id",
+        "session_token",
+        "step_type",
+        "risk_class",
+        "topology_id",
+        "lane_id",
+        "step_number",
+        "routed_organ",
+        "parent_receipt_ids",
+        "jcs_body_hash",
+        "parent_receipt_hashes",
+        "supersedes_receipt_ids",
+        "supersedes_receipt_hashes",
+        "genesis_anchor",
+        "cost_ns",
+        "preceding_verify_cost_ns",
+        "mechanical_self_verify",
+        "epistemic_label",
+        "floor_verdict",
+        "metabolic_gate_state",
+        "intent_reason",
+        "expected_outcome",
+        "cooling_decision",
+        "tri_witness_votes",
+        "human_disposition",
+        "merkle_root",
+        "merkle_inclusion_proof",
+        "payload",
+        "formula_version",
+        "formula_hash",
+        "witness_organs",
+        "apex_block",
+        "flow_block",
+        "projection_block",
+        "evidence_refs",
+        "explanation_class",
+        "explanation_schema",
+        "outcome_class",
+    ];
     /// Bind DAG parents with cryptographic causal edges (RG-PH, 2026-09-13).
     /// `hashes` must be the parents' `jcs_body_hash` values, 1:1 with `ids`.
     pub fn with_causal_parents(mut self, ids: Vec<String>, hashes: Vec<String>) -> Self {
@@ -1233,6 +1314,7 @@ impl FlowReceipt {
             evidence_refs: Vec::new(),
             explanation_class: None,
             explanation_schema: None,
+            outcome_class: None,
         }
     }
 
@@ -1292,6 +1374,7 @@ impl FlowReceipt {
             evidence_refs: Vec::new(),
             explanation_class: None,
             explanation_schema: None,
+            outcome_class: None,
         }
     }
 
@@ -3632,6 +3715,94 @@ mod tests {
             Some(EXPLANATION_SCHEMA_V1)
         );
         assert_eq!(back.hash(), receipt.hash());
+    }
+
+    #[test]
+    fn test_outcome_class_roundtrip_and_none_omitted() {
+        let base = execute_receipt("888-APEX");
+        let base_wire = serde_json::to_string(&base).unwrap();
+        assert!(!base_wire.contains("\"outcome_class\""), "{base_wire}");
+
+        for (variant, expected) in [
+            (OutcomeClass::Success, "\"SUCCESS\""),
+            (OutcomeClass::Failure, "\"FAILURE\""),
+            (OutcomeClass::UnknownOutcome, "\"UNKNOWN_OUTCOME\""),
+            (OutcomeClass::Recovery, "\"RECOVERY\""),
+            (OutcomeClass::Denied, "\"DENIED\""),
+        ] {
+            let mut r = base.clone();
+            r.outcome_class = Some(variant);
+            let wire = serde_json::to_string(&r).unwrap();
+            assert!(
+                wire.contains(&format!("\"outcome_class\":{expected}")),
+                "{wire}"
+            );
+            let back: FlowReceipt = serde_json::from_str(&wire).unwrap();
+            assert_eq!(back.outcome_class, Some(variant));
+            assert_eq!(back.hash(), r.hash());
+        }
+    }
+
+    #[test]
+    fn test_unknown_fields_logged_without_rejecting() {
+        let mut r = execute_receipt("A-FORGE");
+        r.outcome_class = Some(OutcomeClass::UnknownOutcome);
+        let mut val = serde_json::to_value(&r).unwrap();
+        let obj = val.as_object_mut().unwrap();
+        obj.insert("future_field_b".into(), serde_json::json!(1));
+        obj.insert("future_field_a".into(), serde_json::json!("x"));
+        let raw = serde_json::to_string(&val).unwrap();
+
+        let unknown = unknown_receipt_fields(&raw);
+        assert_eq!(unknown, vec!["future_field_a", "future_field_b"]);
+
+        let parsed: FlowReceipt = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.outcome_class, Some(OutcomeClass::UnknownOutcome));
+    }
+
+    #[test]
+    fn test_known_fields_covers_every_serialized_field() {
+        let mut r = execute_receipt("A-FORGE");
+        r.previous_receipt_hash = Some("prev".into());
+        r.session_token = Some("tok".into());
+        r.topology_id = Some("top".into());
+        r.lane_id = Some(1);
+        r.routed_organ = Some("arifOS".into());
+        r.parent_receipt_ids = vec!["p1".into()];
+        r.jcs_body_hash = Some("jcs".into());
+        r.parent_receipt_hashes = vec!["ph1".into()];
+        r.supersedes_receipt_ids = vec!["s1".into()];
+        r.supersedes_receipt_hashes = vec!["sh1".into()];
+        r.genesis_anchor = Some("RCP-000".into());
+        r.preceding_verify_cost_ns = Some(42);
+        r.mechanical_self_verify = true;
+        r.metabolic_gate_state = Some(crate::grammar::MetabolicGateState::Allow);
+        r.intent_reason = Some("reason".into());
+        r.expected_outcome = Some("outcome".into());
+        r.tri_witness_votes = Some(TriWitnessVotes {
+            human: 1.0,
+            ai: 1.0,
+            earth: 1.0,
+        });
+        r.merkle_root = Some("mr".into());
+        r.merkle_inclusion_proof = Some("mp".into());
+        r.payload = Some(serde_json::json!({"ok": true}));
+        r.witness_organs = Some(vec!["FRAME".into()]);
+        r.apex_block = Some(1);
+        r.flow_block = Some(2);
+        r.projection_block = Some(3);
+        r.evidence_refs = vec![EvidenceRef::new(
+            EvidenceOrigin::Observed,
+            EpistemicLabel::Observation,
+            "test",
+        )];
+        r.explanation_class = Some(ExplanationClass::Mechanism);
+        r.explanation_schema = Some(EXPLANATION_SCHEMA_V1.into());
+        r.outcome_class = Some(OutcomeClass::Success);
+
+        let raw = serde_json::to_string(&r).unwrap();
+        let unknown = unknown_receipt_fields(&raw);
+        assert!(unknown.is_empty(), "KNOW_FIELDS drifted: {unknown:?}");
     }
 
     /// Backward-compat against REAL stored history: the first 2,000 receipts
