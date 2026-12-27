@@ -1264,8 +1264,8 @@ fn handle_client(
                         // malformed previous_receipt_hash. Accepts new chain starts (no hash)
                         // and receipts whose previous hash matches an existing stored receipt.
                         // Multi-session safe: different sessions can coexist.
-                        match store.push_chain_aware(receipt.clone()) {
-                            Ok(_) => {
+                        match store.push_chain_aware_idempotent(receipt.clone()) {
+                            Ok(arifflow::receipt::PushOutcome::Accepted) => {
                                 // [FIX 4] 2026-08-10: daemon-side receipt persistence.
                                 // Append receipt as JSON line to durable file storage.
                                 // Uses a shared mutex to serialize writes across threads.
@@ -1284,7 +1284,57 @@ fn handle_client(
                                     receipt.receipt_id
                                 );
                             }
-                            Err(chain_err) => {
+                            Ok(arifflow::receipt::PushOutcome::IdempotentDuplicate {
+                                existing_hash,
+                            }) => {
+                                // ZEN-001 T8 (2026-12-27): durable idempotent ack.
+                                // Do NOT re-persist, do NOT re-seal to VAULT999, and do
+                                // NOT re-ingest into enforcer (prevents FQ inflation).
+                                eprintln!(
+                                    "[arifFlow] Idempotent duplicate receipt {} (hash={})",
+                                    receipt.receipt_id, existing_hash
+                                );
+                                let body = serde_json::json!({
+                                    "status": "idempotent_duplicate",
+                                    "duplicate": true,
+                                    "receipt_id": receipt.receipt_id,
+                                    "existing_hash": existing_hash,
+                                })
+                                .to_string();
+                                let response = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(), body
+                                )
+                                .into_bytes();
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                            Err(arifflow::receipt::PushError::ReplayConflict {
+                                receipt_id,
+                                existing_hash,
+                                incoming_hash,
+                            }) => {
+                                eprintln!(
+                                    "[arifFlow] Replay conflict for receipt {}: existing={} incoming={}",
+                                    receipt_id, existing_hash, incoming_hash
+                                );
+                                let body = serde_json::json!({
+                                    "status": "replay_conflict",
+                                    "receipt_id": receipt_id,
+                                    "existing_hash": existing_hash,
+                                    "incoming_hash": incoming_hash,
+                                    "error": "receipt_id already stored with different content hash",
+                                })
+                                .to_string();
+                                let response = format!(
+                                    "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(), body
+                                )
+                                .into_bytes();
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                            Err(arifflow::receipt::PushError::ChainInvalid(chain_err)) => {
                                 eprintln!(
                                     "[arifFlow] Chain-aware reject for receipt {}: {}",
                                     receipt.receipt_id, chain_err
@@ -2090,15 +2140,23 @@ fn daemon_mode() {
                     }
                 }
             }
-            // Keep only the most recent 1000 (store capacity), drop stale head.
+            // Keep only the most recent 1000 unique receipt_ids (store capacity).
+            // First occurrence wins for replay integrity on restart.
             let capacity = 1000;
-            if loaded.len() > capacity {
-                let keep_from = loaded.len() - capacity;
-                for receipt in loaded.drain(keep_from..) {
+            let mut seen_ids = std::collections::HashSet::new();
+            let mut deduped: Vec<FlowReceipt> = Vec::with_capacity(loaded.len());
+            for receipt in loaded {
+                if seen_ids.insert(receipt.receipt_id) {
+                    deduped.push(receipt);
+                }
+            }
+            if deduped.len() > capacity {
+                let keep_from = deduped.len() - capacity;
+                for receipt in deduped.drain(keep_from..) {
                     store.push_force(receipt);
                 }
             } else {
-                for receipt in loaded {
+                for receipt in deduped {
                     store.push_force(receipt);
                 }
             }

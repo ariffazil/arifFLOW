@@ -123,3 +123,122 @@ fn replayed_receipt_is_currently_accepted_known_gap() {
          update the README known-gaps table and the CHANGELOG entry"
     );
 }
+
+/// ZEN-001 T8 (2026-12-27): `push_chain_aware_idempotent` (used by daemon POST /ingest)
+/// deduplicates identical replays without inflating store length or FQ counts.
+#[test]
+fn idempotent_replay_does_not_duplicate_or_inflate_fq() {
+    use arifflow::receipt::PushOutcome;
+
+    let mut store = ReceiptStore::new(100);
+    let r1 = receipt("agent", "s1", StepType::Execute, 10);
+    let r2 = FlowReceipt::new_chained(
+        &r1,
+        "agent",
+        "s1",
+        StepType::Verify,
+        EpistemicLabel::Derivation,
+        10,
+    );
+    assert_eq!(
+        store.push_chain_aware_idempotent(r1).unwrap(),
+        PushOutcome::Accepted
+    );
+    assert_eq!(
+        store.push_chain_aware_idempotent(r2.clone()).unwrap(),
+        PushOutcome::Accepted
+    );
+    let dup = store.push_chain_aware_idempotent(r2).unwrap();
+    assert!(matches!(dup, PushOutcome::IdempotentDuplicate { .. }));
+    assert_eq!(store.len(), 2, "duplicate must not append to store");
+    let fq = store.flow_quotient(100);
+    assert_eq!(fq.execute_count, 1);
+    assert_eq!(
+        fq.verify_count, 1,
+        "duplicate must not inflate verify_count"
+    );
+}
+
+/// ZEN-001 T8: same `receipt_id` with mutated content hash is rejected as ReplayConflict
+/// and leaves the original stored receipt untouched.
+#[test]
+fn conflicting_replay_same_receipt_id_is_rejected() {
+    use arifflow::receipt::PushError;
+
+    let mut store = ReceiptStore::new(100);
+    let r1 = receipt("agent", "s1", StepType::Execute, 10);
+    let mut tampered = r1.clone();
+    tampered.actor_id = "evil-actor".to_string();
+    tampered.jcs_body_hash = None;
+
+    assert!(store.push_chain_aware_idempotent(r1.clone()).is_ok());
+    let err = store.push_chain_aware_idempotent(tampered).unwrap_err();
+    assert!(matches!(err, PushError::ReplayConflict { .. }));
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.all()[0].actor_id, r1.actor_id);
+}
+
+/// ZEN-001 T8: restart persistence — reloading a fresh store from JSONL preserves
+/// replay idempotency and conflict detection.
+#[test]
+fn idempotency_survives_store_restart_from_jsonl() {
+    use arifflow::receipt::{PushError, PushOutcome};
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("receipts.jsonl");
+    let r1 = receipt("agent", "s1", StepType::Execute, 10);
+    {
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, "{}", serde_json::to_string(&r1).unwrap()).unwrap();
+    }
+
+    // Simulate daemon restart: load into fresh ReceiptStore
+    let mut reloaded = ReceiptStore::new(100);
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        let r: FlowReceipt = serde_json::from_str(line).unwrap();
+        reloaded.push_force(r);
+    }
+
+    assert!(matches!(
+        reloaded.push_chain_aware_idempotent(r1.clone()).unwrap(),
+        PushOutcome::IdempotentDuplicate { .. }
+    ));
+    let mut conflict = r1;
+    conflict.cost_ns = 999_999;
+    conflict.jcs_body_hash = None;
+    assert!(matches!(
+        reloaded.push_chain_aware_idempotent(conflict).unwrap_err(),
+        PushError::ReplayConflict { .. }
+    ));
+}
+
+/// ZEN-001 T8: 8 concurrent submissions of the same receipt_id produce exactly
+/// 1 Accepted and 7 IdempotentDuplicate with store.len() == 1.
+#[test]
+fn concurrent_duplicate_submissions_accept_once() {
+    use arifflow::receipt::PushOutcome;
+    use std::sync::{Arc, Mutex};
+
+    let store = Arc::new(Mutex::new(ReceiptStore::new(100)));
+    let r = receipt("agent", "s1", StepType::Execute, 10);
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let s = Arc::clone(&store);
+            let rcpt = r.clone();
+            std::thread::spawn(move || s.lock().unwrap().push_chain_aware_idempotent(rcpt).unwrap())
+        })
+        .collect();
+    let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let accepted = outcomes
+        .iter()
+        .filter(|o| matches!(o, PushOutcome::Accepted))
+        .count();
+    let dups = outcomes
+        .iter()
+        .filter(|o| matches!(o, PushOutcome::IdempotentDuplicate { .. }))
+        .count();
+    assert_eq!(accepted, 1);
+    assert_eq!(dups, 7);
+    assert_eq!(store.lock().unwrap().len(), 1);
+}

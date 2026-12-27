@@ -1877,6 +1877,39 @@ impl ReceiptStore {
         Ok(())
     }
 
+    /// Push a receipt with chain-aware validation AND durable `receipt_id` idempotency.
+    ///
+    /// - If `receipt_id` is already stored with the same canonical content fingerprint,
+    ///   returns `Ok(PushOutcome::IdempotentDuplicate { existing_hash })` with zero
+    ///   mutation (no duplicate storage, no FQ inflation).
+    /// - If `receipt_id` is already stored with a DIFFERENT content fingerprint, returns
+    ///   `Err(PushError::ReplayConflict { .. })` leaving the original receipt intact.
+    /// - Otherwise delegates to [`Self::push_chain_aware`] and returns `Ok(PushOutcome::Accepted)`.
+    pub fn push_chain_aware_idempotent(
+        &mut self,
+        receipt: FlowReceipt,
+    ) -> Result<PushOutcome, PushError> {
+        if let Some(existing) = self
+            .receipts
+            .iter()
+            .find(|r| r.receipt_id == receipt.receipt_id)
+        {
+            let existing_hash = receipt_canonical_fingerprint(existing);
+            let incoming_hash = receipt_canonical_fingerprint(&receipt);
+            if existing_hash == incoming_hash {
+                return Ok(PushOutcome::IdempotentDuplicate { existing_hash });
+            }
+            return Err(PushError::ReplayConflict {
+                receipt_id: receipt.receipt_id.to_string(),
+                existing_hash,
+                incoming_hash,
+            });
+        }
+        self.push_chain_aware(receipt)
+            .map(|()| PushOutcome::Accepted)
+            .map_err(PushError::ChainInvalid)
+    }
+
     pub fn push(&mut self, receipt: FlowReceipt) -> Result<(), String> {
         // Validate chain continuity
         if let Some(last) = self.receipts.last() {
@@ -1949,6 +1982,200 @@ impl ReceiptStore {
 impl Default for ReceiptStore {
     fn default() -> Self {
         Self::new(1000)
+    }
+}
+
+/// Outcome of an idempotent chain-aware receipt ingestion (ZEN-001 T8, 2026-12-27).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushOutcome {
+    /// New receipt passed validation and was appended to the store.
+    Accepted,
+    /// Same `receipt_id` with identical canonical content hash was already stored.
+    /// Callers MUST NOT re-persist, re-seal, or re-ingest into the enforcer.
+    IdempotentDuplicate { existing_hash: String },
+}
+
+/// Error returned by [`ReceiptStore::push_chain_aware_idempotent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushError {
+    /// Validation, explanatory-class, chain-link, causal-edge, or supersession failure.
+    ChainInvalid(String),
+    /// Same `receipt_id` already exists with a DIFFERENT canonical content hash.
+    /// Original stored receipt is preserved untouched.
+    ReplayConflict {
+        receipt_id: String,
+        existing_hash: String,
+        incoming_hash: String,
+    },
+}
+
+impl fmt::Display for PushError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PushError::ChainInvalid(msg) => write!(f, "{}", msg),
+            PushError::ReplayConflict {
+                receipt_id,
+                existing_hash,
+                incoming_hash,
+            } => write!(
+                f,
+                "Replay conflict for receipt_id {}: existing hash {}, incoming hash {}",
+                receipt_id, existing_hash, incoming_hash
+            ),
+        }
+    }
+}
+
+/// Compute the canonical content fingerprint used for replay idempotency.
+/// Prefers `jcs_body_hash` when stamped (or computable); falls back to `receipt.hash()`.
+pub fn receipt_canonical_fingerprint(receipt: &FlowReceipt) -> String {
+    receipt
+        .jcs_body_hash
+        .clone()
+        .or_else(|| receipt.compute_jcs_body_hash().ok())
+        .unwrap_or_else(|| receipt.hash())
+}
+
+// ── Backward Compatibility Types ─────────────────────────────────────────
+// These bridge the sibling subagent's channel.rs/scheduler.rs code
+// (written in parallel with the old FlowReceipt API) to the new v1 API.
+
+/// Legacy alias — maps to EpistemicLabel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum EpistemicTag {
+    Observation,
+    Derivation,
+    Interpretation,
+    Specification,
+    Unclassified,
+}
+
+impl From<EpistemicTag> for EpistemicLabel {
+    fn from(tag: EpistemicTag) -> Self {
+        match tag {
+            EpistemicTag::Observation => EpistemicLabel::Observation,
+            EpistemicTag::Derivation => EpistemicLabel::Derivation,
+            EpistemicTag::Interpretation => EpistemicLabel::Interpretation,
+            EpistemicTag::Specification => EpistemicLabel::Specification,
+            EpistemicTag::Unclassified => EpistemicLabel::Observation, // default
+        }
+    }
+}
+
+/// Legacy governance overlay — carried alongside FlowReceipt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GovernanceOverlay {
+    pub floor_verdict: FloorVerdict,
+    pub cooling: CoolingDecision,
+}
+
+impl GovernanceOverlay {
+    pub fn none() -> Self {
+        Self {
+            floor_verdict: FloorVerdict::Pass,
+            cooling: CoolingDecision::None,
+        }
+    }
+}
+
+/// Legacy Agentic Flow Quotient metric — replaced by FlowQuotient.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AFQMetric {
+    pub flow_quotient: f64,
+    pub execution_steps: u64,
+    pub governance_steps: u64,
+    pub execute_count: u64,
+    pub verify_count: u64,
+    pub afq: f64,
+    pub verdict: String,
+}
+
+impl AFQMetric {
+    pub fn compute(receipts: &[FlowReceipt]) -> Self {
+        let fq = FlowQuotient::compute(receipts);
+        Self {
+            flow_quotient: fq.quotient.unwrap_or(0.0),
+            execution_steps: fq.execute_count as u64,
+            governance_steps: fq.verify_count as u64,
+            execute_count: fq.execute_count as u64,
+            verify_count: fq.verify_count as u64,
+            afq: fq.quotient.unwrap_or(0.0),
+            verdict: fq.verdict.to_string(),
+        }
+    }
+
+    /// Legacy constructor — bridges old scheduler.rs call site.
+    pub fn new(execution_steps: u64, governance_steps: u64) -> Self {
+        let quotient = if governance_steps == 0 {
+            f64::MAX
+        } else {
+            execution_steps as f64 / governance_steps as f64
+        };
+        Self {
+            flow_quotient: quotient,
+            execution_steps,
+            governance_steps,
+            execute_count: execution_steps,
+            verify_count: governance_steps,
+            afq: quotient,
+            verdict: if quotient > 3.0 {
+                "OPTIMAL"
+            } else if quotient > 1.0 {
+                "BALANCED"
+            } else if quotient > 0.5 {
+                "WATCHING"
+            } else {
+                "STUCK"
+            }
+            .to_string(),
+        }
+    }
+
+    /// Legacy diagnosis — returns the verdict string.
+    pub fn diagnosis(&self) -> &str {
+        &self.verdict
+    }
+}
+
+impl Default for AFQMetric {
+    fn default() -> Self {
+        Self {
+            flow_quotient: 0.0,
+            execution_steps: 0,
+            governance_steps: 0,
+            execute_count: 0,
+            verify_count: 0,
+            afq: 0.0,
+            verdict: "UNKNOWN".to_string(),
+        }
+    }
+}
+
+/// Legacy receipt chain alias — ordered list of receipts.
+pub type ReceiptChain = Vec<FlowReceipt>;
+
+impl FlowReceipt {
+    /// Legacy constructor — bridges old channel.rs API to new FlowReceipt v1.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        _payload_bytes: &[u8],
+        _epoch: u64,
+        _lease_id: uuid::Uuid,
+        actor_id: &str,
+        _cc_id: uuid::Uuid,
+        _parent_receipt_id: Option<uuid::Uuid>,
+        epistemic_tag: EpistemicTag,
+        _state_root: MerkleRoot,
+        _governance: GovernanceOverlay,
+        _afq: AFQMetric,
+    ) -> Self {
+        Self::new_first(
+            actor_id,
+            "legacy-session",
+            StepType::Execute,
+            epistemic_tag.into(),
+            0,
+        )
     }
 }
 
@@ -3959,148 +4186,5 @@ mod tests {
                 .meets_f3_threshold()
         );
         assert_eq!(conf.human_disposition, HumanDisposition::Unknown);
-    }
-}
-
-// ── Backward Compatibility Types ─────────────────────────────────────────
-// These bridge the sibling subagent's channel.rs/scheduler.rs code
-// (written in parallel with the old FlowReceipt API) to the new v1 API.
-
-/// Legacy alias — maps to EpistemicLabel.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub enum EpistemicTag {
-    Observation,
-    Derivation,
-    Interpretation,
-    Specification,
-    Unclassified,
-}
-
-impl From<EpistemicTag> for EpistemicLabel {
-    fn from(tag: EpistemicTag) -> Self {
-        match tag {
-            EpistemicTag::Observation => EpistemicLabel::Observation,
-            EpistemicTag::Derivation => EpistemicLabel::Derivation,
-            EpistemicTag::Interpretation => EpistemicLabel::Interpretation,
-            EpistemicTag::Specification => EpistemicLabel::Specification,
-            EpistemicTag::Unclassified => EpistemicLabel::Observation, // default
-        }
-    }
-}
-
-/// Legacy governance overlay — carried alongside FlowReceipt.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GovernanceOverlay {
-    pub floor_verdict: FloorVerdict,
-    pub cooling: CoolingDecision,
-}
-
-impl GovernanceOverlay {
-    pub fn none() -> Self {
-        Self {
-            floor_verdict: FloorVerdict::Pass,
-            cooling: CoolingDecision::None,
-        }
-    }
-}
-
-/// Legacy Agentic Flow Quotient metric — replaced by FlowQuotient.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AFQMetric {
-    pub flow_quotient: f64,
-    pub execution_steps: u64,
-    pub governance_steps: u64,
-    pub execute_count: u64,
-    pub verify_count: u64,
-    pub afq: f64,
-    pub verdict: String,
-}
-
-impl AFQMetric {
-    pub fn compute(receipts: &[FlowReceipt]) -> Self {
-        let fq = FlowQuotient::compute(receipts);
-        Self {
-            flow_quotient: fq.quotient.unwrap_or(0.0),
-            execution_steps: fq.execute_count as u64,
-            governance_steps: fq.verify_count as u64,
-            execute_count: fq.execute_count as u64,
-            verify_count: fq.verify_count as u64,
-            afq: fq.quotient.unwrap_or(0.0),
-            verdict: fq.verdict.to_string(),
-        }
-    }
-
-    /// Legacy constructor — bridges old scheduler.rs call site.
-    pub fn new(execution_steps: u64, governance_steps: u64) -> Self {
-        let quotient = if governance_steps == 0 {
-            f64::MAX
-        } else {
-            execution_steps as f64 / governance_steps as f64
-        };
-        Self {
-            flow_quotient: quotient,
-            execution_steps,
-            governance_steps,
-            execute_count: execution_steps,
-            verify_count: governance_steps,
-            afq: quotient,
-            verdict: if quotient > 3.0 {
-                "OPTIMAL"
-            } else if quotient > 1.0 {
-                "BALANCED"
-            } else if quotient > 0.5 {
-                "WATCHING"
-            } else {
-                "STUCK"
-            }
-            .to_string(),
-        }
-    }
-
-    /// Legacy diagnosis — returns the verdict string.
-    pub fn diagnosis(&self) -> &str {
-        &self.verdict
-    }
-}
-
-impl Default for AFQMetric {
-    fn default() -> Self {
-        Self {
-            flow_quotient: 0.0,
-            execution_steps: 0,
-            governance_steps: 0,
-            execute_count: 0,
-            verify_count: 0,
-            afq: 0.0,
-            verdict: "UNKNOWN".to_string(),
-        }
-    }
-}
-
-/// Legacy receipt chain alias — ordered list of receipts.
-pub type ReceiptChain = Vec<FlowReceipt>;
-
-impl FlowReceipt {
-    /// Legacy constructor — bridges old channel.rs API to new FlowReceipt v1.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        _payload_bytes: &[u8],
-        _epoch: u64,
-        _lease_id: uuid::Uuid,
-        actor_id: &str,
-        _cc_id: uuid::Uuid,
-        _parent_receipt_id: Option<uuid::Uuid>,
-        epistemic_tag: EpistemicTag,
-        _state_root: MerkleRoot,
-        _governance: GovernanceOverlay,
-        _afq: AFQMetric,
-    ) -> Self {
-        Self::new_first(
-            actor_id,
-            "legacy-session",
-            StepType::Execute,
-            epistemic_tag.into(),
-            0,
-        )
     }
 }
