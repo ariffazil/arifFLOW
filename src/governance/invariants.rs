@@ -222,7 +222,7 @@ impl InvariantReport {
 
 /// Number of most-recent receipts that count toward an actor's FQ.
 /// FQ measures current behaviour, not lifetime age; older receipts age out.
-const ACTOR_FQ_WINDOW: usize = 50;
+pub const ACTOR_FQ_WINDOW: usize = 50;
 
 /// Wall-clock nanoseconds since UNIX epoch. Used for durable hold timestamps
 /// (held_since_ns) so a hold's first-application time survives a restart —
