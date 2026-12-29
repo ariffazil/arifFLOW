@@ -862,8 +862,15 @@ impl FlowQuotient {
         let mut t0_execute_count = 0usize;
         let mut t0_verify_count = 0usize;
         let mut barrier_count = 0usize;
+        let mut seen_ids: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+        let mut verified_targets: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
 
         for r in receipts {
+            // APEX FQ Integrity: never double-count the same receipt_id in a window.
+            if !seen_ids.insert(r.receipt_id) {
+                continue;
+            }
             // [Projection Correction 2026-10-28] Invariant: T0Observe ⟹ step_type ≠ Execute
             if r.step_type.is_work_execution() && r.risk_class != RiskClass::T0Observe {
                 execute_cost += r.cost_ns;
@@ -882,9 +889,20 @@ impl FlowQuotient {
                 // (verify:execute > 3:1) but never release it.
                 // Read-only (T0Observe) verifications DO count: reading the
                 // evidence and confirming it IS verification.
-                if !r.mechanical_self_verify {
+                //
+                // APEX FQ Integrity (2026-12-29): credit at most one Verify per
+                // unique parent execution target set within the window so
+                // spamming new-UUID verifies at the same Execute cannot inflate FQ.
+                let is_dup_target = !r.parent_receipt_ids.is_empty()
+                    && r.parent_receipt_ids
+                        .iter()
+                        .all(|pid| verified_targets.contains(pid.as_str()));
+                if !r.mechanical_self_verify && !is_dup_target {
                     verify_cost += r.cost_ns;
                     verify_count += 1;
+                    for pid in &r.parent_receipt_ids {
+                        verified_targets.insert(pid.as_str());
+                    }
                     if r.risk_class == RiskClass::T0Observe {
                         // [SEMANTIC 2026-11-22] read-only verification: counted in
                         // the numerator (a read that confirms IS verification) while
@@ -1597,7 +1615,11 @@ pub fn verify_chain(receipts: &[FlowReceipt]) -> Result<(), String> {
 pub struct ReceiptStore {
     receipts: Vec<FlowReceipt>,
     max_receipts: usize,
+    seen_ids: std::collections::HashSet<Uuid>,
+    known_keys: std::collections::HashSet<String>,
 }
+
+const KNOWN_KEY_CAP: usize = 200_000;
 
 impl ReceiptStore {
     /// Create a new receipt store with a maximum capacity.
@@ -1605,11 +1627,44 @@ impl ReceiptStore {
         Self {
             receipts: Vec::with_capacity(max_receipts.min(1000)),
             max_receipts,
+            seen_ids: std::collections::HashSet::new(),
+            known_keys: std::collections::HashSet::new(),
         }
+    }
+
+    /// Record a receipt ID (and optional JCS body hash) in bounded lookup sets
+    /// for idempotency and parent-existence checks beyond the in-memory window.
+    pub fn seed_known_key(&mut self, id: Uuid, jcs_hash: Option<&str>) {
+        if self.seen_ids.len() >= KNOWN_KEY_CAP {
+            self.seen_ids.clear();
+        }
+        if self.known_keys.len() >= KNOWN_KEY_CAP {
+            self.known_keys.clear();
+        }
+        self.seen_ids.insert(id);
+        self.known_keys.insert(id.to_string());
+        if let Some(h) = jcs_hash {
+            self.known_keys.insert(h.to_string());
+        }
+    }
+
+    /// Return true if `id` has already been seen/ingested.
+    pub fn contains_receipt_id(&self, id: &Uuid) -> bool {
+        self.seen_ids.contains(id) || self.receipts.iter().any(|r| r.receipt_id == *id)
+    }
+
+    /// Return true if `key` matches a known receipt_id or jcs_body_hash.
+    pub fn contains_parent_key(&self, key: &str) -> bool {
+        self.known_keys.contains(key)
+            || self
+                .receipts
+                .iter()
+                .any(|r| r.receipt_id.to_string() == key || r.jcs_body_hash.as_deref() == Some(key))
     }
 
     /// Push a receipt bypassing chain validation — for monitoring/observability.
     pub fn push_force(&mut self, receipt: FlowReceipt) {
+        self.seed_known_key(receipt.receipt_id, receipt.jcs_body_hash.as_deref());
         if self.receipts.len() >= self.max_receipts {
             self.receipts.remove(0);
         }
@@ -1787,6 +1842,7 @@ impl ReceiptStore {
             }
         }
         // Either no hash (new chain) or hash matched → accept.
+        self.seed_known_key(receipt.receipt_id, receipt.jcs_body_hash.as_deref());
         if self.receipts.len() >= self.max_receipts {
             self.receipts.remove(0);
         }
@@ -1818,6 +1874,7 @@ impl ReceiptStore {
         }
 
         // Enforce capacity
+        self.seed_known_key(receipt.receipt_id, receipt.jcs_body_hash.as_deref());
         if self.receipts.len() >= self.max_receipts {
             self.receipts.remove(0); // drop oldest
         }
@@ -3931,5 +3988,90 @@ impl FlowReceipt {
             epistemic_tag.into(),
             0,
         )
+    }
+}
+
+#[cfg(test)]
+mod apex_fq_integrity_tests {
+    use super::*;
+
+    #[test]
+    fn store_tracks_ids_and_parent_keys() {
+        let mut store = ReceiptStore::new(2);
+        let r1 = FlowReceipt::new_first(
+            "agentx",
+            "s0",
+            StepType::Execute,
+            EpistemicLabel::Observation,
+            1000,
+        );
+        let id1 = r1.receipt_id;
+        store.push_force(r1);
+        assert!(store.contains_receipt_id(&id1));
+        assert!(store.contains_parent_key(&id1.to_string()));
+        assert!(!store.contains_parent_key("00000000-0000-0000-0000-000000000000"));
+        // Even after eviction from the 2-slot window, known keys stay tracked.
+        store.push_force(FlowReceipt::new_first(
+            "agentx",
+            "s1",
+            StepType::Execute,
+            EpistemicLabel::Observation,
+            1000,
+        ));
+        store.push_force(FlowReceipt::new_first(
+            "agentx",
+            "s2",
+            StepType::Execute,
+            EpistemicLabel::Observation,
+            1000,
+        ));
+        assert!(store.contains_receipt_id(&id1));
+        assert!(store.contains_parent_key(&id1.to_string()));
+    }
+
+    #[test]
+    fn flow_quotient_dedupes_receipt_id_and_parent_target() {
+        let mut receipts = Vec::new();
+        let mut exec_ids = Vec::new();
+        for i in 0..10 {
+            let ex = FlowReceipt::new_first(
+                "agentx",
+                format!("s{i}"),
+                StepType::Execute,
+                EpistemicLabel::Observation,
+                1000,
+            );
+            exec_ids.push(ex.receipt_id.to_string());
+            receipts.push(ex);
+        }
+        // 3 distinct verified executions
+        for eid in exec_ids.iter().take(3) {
+            let mut v = FlowReceipt::new_first(
+                "agentx",
+                "s0",
+                StepType::Verify,
+                EpistemicLabel::Observation,
+                1000,
+            );
+            v.parent_receipt_ids = vec![eid.clone()];
+            receipts.push(v);
+        }
+        // Exact replay of a verify receipt + 10 new-ID verifies pointing at exec_ids[0]
+        let replay = receipts[10].clone();
+        receipts.push(replay);
+        for _ in 0..10 {
+            let mut dup = FlowReceipt::new_first(
+                "agentx",
+                "s0",
+                StepType::Verify,
+                EpistemicLabel::Observation,
+                1000,
+            );
+            dup.parent_receipt_ids = vec![exec_ids[0].clone()];
+            receipts.push(dup);
+        }
+        let fq = FlowQuotient::compute(&receipts);
+        assert_eq!(fq.execute_count, 10);
+        assert_eq!(fq.verify_count, 3);
     }
 }

@@ -112,9 +112,24 @@ try:
 except Exception:
     pass
 
+def _package_version() -> str:
+    """Report the daemon's Cargo.toml version instead of a hand-kept label.
+
+    2026-12-29: this string was frozen at 2026.09.14 while the daemon was at
+    2026.11.22 — the Observatory and tool listings showed a build that never ran."""
+    try:
+        import pathlib
+        import tomllib
+
+        cargo = pathlib.Path(__file__).resolve().parents[1] / "Cargo.toml"
+        return tomllib.loads(cargo.read_text(encoding="utf-8"))["package"]["version"]
+    except Exception:
+        return "unknown"
+
+
 mcp = FastMCP(
     name="arifflow-mcp",
-    version="2026.09.14",
+    version=_package_version(),
     instructions=(
         "arifFlow — Metabolism organ for arifOS Federation. "
         "Authority: METABOLIZE_ONLY. FQ monitoring, receipt ingestion. "
