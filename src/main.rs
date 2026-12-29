@@ -2140,9 +2140,10 @@ fn daemon_mode() {
             Ok(text) => {
                 let reg = ClassRegistry::from_entity_classes_yaml(&text);
                 eprintln!(
-                    "[arifFlow] Actor classification: {} declarations ({} fixtures) from {} — {} rejected (fail-closed: unclassified actors COUNT toward the FQ aggregate)",
+                    "[arifFlow] Actor classification: {} declarations ({} fixtures, {} retired) from {} — {} rejected (fail-closed: unclassified actors COUNT toward the FQ aggregate)",
                     reg.len(),
                     reg.fixture_count(),
+                    reg.retired_count(),
                     class_path,
                     reg.rejects().len()
                 );

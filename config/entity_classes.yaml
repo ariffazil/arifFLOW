@@ -26,8 +26,11 @@ human_agent:
   - fi-003-qwen-code
   - FI-003
   - kimi-code/FI-008
-  - claude-code
   - opencode
+  - claude-code-kvm8
+  - claude-code-kvm4
+  - codex-kvm8
+  - agy-kvm8
   - grok
   - GROK
   # 2026-09-20: live ACT token actor is `GROK`; yaml match is case-sensitive.
@@ -35,7 +38,6 @@ human_agent:
   # 2026-09-20: grok-build ≡ FI-007 ≡ GROK (kernel identity.py). Launched harness, not a daemon.
   - FI-007
   - fi-007
-  - hermes
   - hermes-asi
   - hermes-prime
   - 333-AGI
@@ -53,7 +55,6 @@ human_agent:
   # 2026-11-23 A2A housekeeping backfill — live ledger spellings that resolved
   # UNCLASSIFIED (measured 2026-11-23: 26 ids over 15,476 receipts).
   - fi-008
-  - claude-fi-002
   - fi-002
   - openclaw
   - arifos:openclaw
@@ -115,6 +116,7 @@ daemon:
   - receipt-reality-correlator
   - capability-reprobe/cron
   - 333-agi/agentic-web
+  - kvm2-555-verifier
 
 # --- Infrastructure Services (no consequence) ---
 # 2026-10-01 FI-003 coverage backfill (Reality Graph connectivity audit): actors
@@ -194,3 +196,13 @@ synthetic:
   - arifos:path-a-detector
   - arifos:probe-cost
   - arifos:probe-x
+
+# --- Retired Aliases (F13 Royal Assent 2026-12-29) ---
+# Historical receipts remain visible in per_actor with class=Retired.
+# Excluded from live federation FQ min-gate and active restricted_actors holds
+# so dead actor names cannot freeze F1 permanently without fake Verify receipts.
+retired:
+  - claude-code
+  - claude-fi-002
+  - claude-code-kvm4-kvm4
+  - hermes

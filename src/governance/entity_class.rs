@@ -42,9 +42,13 @@ use std::collections::BTreeMap;
 pub enum ActorClass {
     /// Declared operational actor. Counts toward the aggregate.
     Operational,
-    /// Declared test fixture with validated provenance. The ONLY class
-    /// excluded from the federation FQ aggregate.
+    /// Declared test fixture with validated provenance. Excluded from the
+    /// federation FQ aggregate and active restricted-actor holds.
     Fixture,
+    /// Declared retired alias with validated operator provenance. Historical
+    /// receipts remain visible in per_actor, excluded from live federation
+    /// FQ min-gating and active holds so retired names cannot freeze F1.
+    Retired,
     /// No validated declaration. Counts toward the aggregate (fail-closed).
     /// `#[serde(other)]` must sit on the last variant: any unknown class
     /// token deserializes HERE, which is exactly the fail-closed behavior.
@@ -54,10 +58,10 @@ pub enum ActorClass {
 }
 
 impl ActorClass {
-    /// Fail-closed rule: only a validated `Fixture` declaration exempts an
-    /// actor from the federation FQ aggregate. Everything else counts.
+    /// Fail-closed rule: only validated `Fixture` or `Retired` declarations
+    /// exempt an actor from the federation FQ aggregate. Everything else counts.
     pub fn counts_toward_federation_aggregate(&self) -> bool {
-        !matches!(self, ActorClass::Fixture)
+        !matches!(self, ActorClass::Fixture | ActorClass::Retired)
     }
 }
 
@@ -245,6 +249,13 @@ impl ClassRegistry {
             .count()
     }
 
+    pub fn retired_count(&self) -> usize {
+        self.declarations
+            .values()
+            .filter(|d| d.class == ActorClass::Retired)
+            .count()
+    }
+
     /// Rejected declarations/lines — surfaced at boot, kept for audit.
     pub fn rejects(&self) -> &[String] {
         &self.rejects
@@ -269,12 +280,13 @@ impl ClassRegistry {
     /// Ambiguity fails closed: an actor listed under two classes is rejected
     /// entirely and left Unclassified (it counts).
     pub fn from_entity_classes_yaml(text: &str) -> ClassRegistry {
-        const KNOWN: [(&str, ActorClass); 5] = [
+        const KNOWN: [(&str, ActorClass); 6] = [
             ("human_agent", ActorClass::Operational),
             ("interactive_session", ActorClass::Operational),
             ("daemon", ActorClass::Operational),
             ("infrastructure", ActorClass::Operational),
             ("synthetic", ActorClass::Fixture),
+            ("retired", ActorClass::Retired),
         ];
         let mut registry = ClassRegistry::default();
         let mut current: Option<ActorClass> = None;
@@ -553,6 +565,28 @@ garbage line without dash
         let reg = ClassRegistry::from_entity_classes_yaml("");
         assert!(reg.is_empty());
         assert_eq!(reg.classify("test"), ActorClass::Unclassified);
+    }
+
+    #[test]
+    fn retired_class_is_excluded_and_fail_closed_on_conflict() {
+        assert!(!ActorClass::Retired.counts_toward_federation_aggregate());
+        assert!(DeclarationSource::parse("retired").is_err());
+
+        let yaml = r#"
+human_agent:
+  - active-agent
+  - conflicting-agent
+retired:
+  - old-alias
+  - conflicting-agent
+"#;
+        let reg = ClassRegistry::from_entity_classes_yaml(yaml);
+        assert_eq!(reg.classify("old-alias"), ActorClass::Retired);
+        assert_eq!(reg.retired_count(), 1);
+        assert_eq!(reg.classify("active-agent"), ActorClass::Operational);
+        // Listed in both human_agent and retired -> fails closed to Unclassified (counts).
+        assert_eq!(reg.classify("conflicting-agent"), ActorClass::Unclassified);
+        assert!(!reg.rejects().is_empty());
     }
 }
 

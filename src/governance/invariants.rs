@@ -1079,6 +1079,11 @@ impl InvariantEnforcer {
     pub fn restricted_actors(&self) -> Vec<(&str, EnforcerAction, String)> {
         let mut result = Vec::new();
         for (id, state) in &self.actors {
+            // Skip validated Fixture / Retired actors from live restricted holds;
+            // their full history remains visible in `per_actor`.
+            if !state.actor_class.counts_toward_federation_aggregate() {
+                continue;
+            }
             // F13 2026-10-20: `state.fq` is an alias that maps `None → 0.0`, so an actor
             // with no measured quotient in the window (either side zero) reported
             // "HELD: FQ=0.00" — the same string as an actor that executed and verified
