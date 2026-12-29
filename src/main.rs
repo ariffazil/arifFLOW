@@ -568,8 +568,21 @@ struct ActorExecuteTracker {
 }
 
 /// ZEN-FIX-1: a Verify is orphaned only when the actor has never executed anywhere.
+#[allow(dead_code)]
 fn verify_is_orphaned(session_seen_execute: bool, actor_has_executed: bool) -> bool {
     !session_seen_execute && !actor_has_executed
+}
+
+/// APEX FQ Integrity (2026-12-29): a Verify arriving in a session that never
+/// executed is only eligible cross-session if the actor has executed before AND
+/// the Verify explicitly cites existing parent_receipt_id(s). Unlinked
+/// empty-session verifies are stamped orphaned even for previously active actors.
+fn verify_is_unlinked_orphan(
+    session_seen_execute: bool,
+    actor_has_executed: bool,
+    has_explicit_parents: bool,
+) -> bool {
+    !session_seen_execute && (!actor_has_executed || !has_explicit_parents)
 }
 
 fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
@@ -1136,6 +1149,59 @@ fn handle_client(
                         // opencode/333-AGI → 333-agi) so per-actor FQ is computed
                         // on one key. Subsystem lanes stay distinct.
                         receipt.actor_id = arifflow::receipt::canonical_actor_id(&receipt.actor_id);
+                        // ── [APEX FQ Integrity 2026-12-29] Idempotency + parent existence ──
+                        // 1. Drop replayed receipt_ids before mutating store, ledger, or FQ.
+                        {
+                            let store = receipt_store.lock().unwrap();
+                            if store.contains_receipt_id(&receipt.receipt_id) {
+                                let body = serde_json::json!({
+                                    "status": "duplicate",
+                                    "duplicate": true,
+                                    "counted": false,
+                                    "receipt_id": receipt.receipt_id.to_string(),
+                                    "receipts": store.len(),
+                                })
+                                .to_string();
+                                let _ = stream.write_all(&http_ok(&body));
+                                return;
+                            }
+                        }
+                        // Capture whether the caller explicitly supplied parents BEFORE
+                        // session_tracker derives sequence parentage below.
+                        let client_supplied_parents = !receipt.parent_receipt_ids.is_empty();
+                        // 2. Refuse any Verify whose explicitly declared parent_receipt_id
+                        //    does not exist in known receipt history (prevents fake UUIDs).
+                        if receipt.step_type == StepType::Verify && client_supplied_parents {
+                            let missing_parents: Vec<String> = {
+                                let store = receipt_store.lock().unwrap();
+                                receipt
+                                    .parent_receipt_ids
+                                    .iter()
+                                    .filter(|pid| !store.contains_parent_key(pid))
+                                    .cloned()
+                                    .collect()
+                            };
+                            if !missing_parents.is_empty() {
+                                let body = serde_json::json!({
+                                    "status": "refused",
+                                    "refused": true,
+                                    "code": "FLOW_VERIFY_PARENT_NOT_FOUND",
+                                    "error": "Verify receipt references non-existent parent_receipt_id(s)",
+                                    "missing_parents": missing_parents,
+                                    "receipt_id": receipt.receipt_id.to_string(),
+                                    "stored": false,
+                                })
+                                .to_string();
+                                let response = format!(
+                                    "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                )
+                                .into_bytes();
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                        }
                         // ── P2/P3 (2026-10-15): derived parentage + mechanical
                         // self-verify stamping, from the daemon's own session
                         // tracking. Linkage substrate today: parent_receipt_ids
@@ -1196,7 +1262,9 @@ fn handle_client(
                             let actor_has_executed = {
                                 let mut actor_tracker = actor_execute_tracker.lock().unwrap();
                                 if receipt.step_type == StepType::Execute {
-                                    actor_tracker.has_executed.insert(canonical_actor.clone(), true);
+                                    actor_tracker
+                                        .has_executed
+                                        .insert(canonical_actor.clone(), true);
                                     if actor_tracker.has_executed.len() > 100_000 {
                                         actor_tracker.has_executed.clear();
                                     }
@@ -1209,11 +1277,15 @@ fn handle_client(
                             };
                             let seen_execute = session_seen_execute || actor_has_executed;
                             if receipt.step_type == StepType::Verify
-                                && verify_is_orphaned(session_seen_execute, actor_has_executed)
+                                && verify_is_unlinked_orphan(
+                                    session_seen_execute,
+                                    actor_has_executed,
+                                    client_supplied_parents,
+                                )
                             {
                                 receipt.mechanical_self_verify = true;
                                 eprintln!(
-                                    "[arifFlow] ACTOR-ORPHAN VERIFY: actor '{}' has no Execute in any session — receipt {} cannot CLEAR a hold (excluded from the FQ numerator — ZEN-FIX-1)",
+                                    "[arifFlow] ACTOR-ORPHAN VERIFY: actor '{}' unlinked Verify in session without Execute — receipt {} cannot CLEAR a hold (excluded from the FQ numerator)",
                                     canonical_actor, receipt.receipt_id
                                 );
                             }
@@ -1396,7 +1468,7 @@ fn handle_client(
                             }
                         }
                         // Ingest into invariant enforcer
-                        enf.ingest(&receipt);
+                        let verify_credited = enf.ingest_and_check_verify_credited(&receipt);
                         // [AUTO-RELEASE 2026-09-25 FI-008 — F13 directive "scan what
                         // hold is breaking the flow"] The hold protocol (AGENTS.md
                         // §Invariant Enforcement) defines the release condition as
@@ -1449,15 +1521,19 @@ fn handle_client(
                             // would re-create the one-way ratchet AUTO-RELEASE was
                             // added to fix (35,812 holds at scan time). The gate here
                             // is evidence-quality, not authority.
-                            if receipt.mechanical_self_verify {
+                            if receipt.mechanical_self_verify || !verify_credited {
                                 eprintln!(
-                                    "[arifFlow] AUTO-RELEASE REFUSED: {} hold NOT cleared — session-orphan Verify receipt {} (session never executed)",
+                                    "[arifFlow] AUTO-RELEASE REFUSED: {} hold NOT cleared — ineligible/duplicate-target Verify receipt {}",
                                     receipt.actor_id, receipt.receipt_id
                                 );
                                 append_release_audit(&serde_json::json!({
                                     "surface": "arifFlow:7073/ingest",
                                     "decision": "REFUSED",
-                                    "reason": "session_orphan_verify_not_evidence",
+                                    "reason": if receipt.mechanical_self_verify {
+                                        "session_orphan_verify_not_evidence"
+                                    } else {
+                                        "duplicate_target_verify_not_evidence"
+                                    },
                                     "target_actor": receipt.actor_id,
                                     "receipt_id": receipt.receipt_id.to_string(),
                                     "routed_organ": "arifFlow",
@@ -2124,12 +2200,20 @@ fn daemon_mode() {
         if let Ok(file) = File::open(&persist_path) {
             let reader = BufReader::new(file);
             let mut loaded: Vec<FlowReceipt> = Vec::new();
+            let mut seen_on_disk: std::collections::HashSet<uuid::Uuid> =
+                std::collections::HashSet::new();
             for line in reader.lines().flatten() {
                 if line.trim().is_empty() {
                     continue;
                 }
                 match serde_json::from_str::<FlowReceipt>(&line) {
-                    Ok(receipt) => loaded.push(receipt),
+                    Ok(receipt) => {
+                        // Seed full historical IDs/hashes into store lookup sets before window trim.
+                        store.seed_known_key(receipt.receipt_id, receipt.jcs_body_hash.as_deref());
+                        if seen_on_disk.insert(receipt.receipt_id) {
+                            loaded.push(receipt);
+                        }
+                    }
                     Err(e) => {
                         eprintln!("[arifFlow] Skip malformed receipt line: {}", e);
                     }
@@ -2179,8 +2263,7 @@ fn daemon_mode() {
             let mut actor_tracker = actor_execute_tracker.lock().unwrap();
             for receipt in store.all() {
                 if receipt.step_type == StepType::Execute {
-                    let canonical_actor =
-                        arifflow::receipt::canonical_actor_id(&receipt.actor_id);
+                    let canonical_actor = arifflow::receipt::canonical_actor_id(&receipt.actor_id);
                     actor_tracker.has_executed.insert(canonical_actor, true);
                 }
             }
@@ -2738,10 +2821,9 @@ mod append_line_locked_tests {
     }
 }
 
-
 #[cfg(test)]
 mod actor_execute_tracker_tests {
-    use super::{verify_is_orphaned, ActorExecuteTracker};
+    use super::{ActorExecuteTracker, verify_is_orphaned};
 
     #[test]
     fn fresh_tracker_knows_nothing() {
@@ -2755,18 +2837,40 @@ mod actor_execute_tracker_tests {
         let mut t = ActorExecuteTracker::default();
         t.has_executed.insert("333-agi".to_string(), true);
         assert!(t.has_executed["333-agi"]);
-        assert!(!t.has_executed.get("balance-verify-1").copied().unwrap_or(false));
+        assert!(
+            !t.has_executed
+                .get("balance-verify-1")
+                .copied()
+                .unwrap_or(false)
+        );
     }
 
     #[test]
     fn cross_session_verify_is_not_orphaned() {
         // Actor executed in session A, verifies in fresh session B → counts.
-        assert!(!verify_is_orphaned(/* session */ false, /* actor */ true));
+        assert!(!verify_is_orphaned(
+            /* session */ false, /* actor */ true
+        ));
         // Same-session Execute → counts (pre-existing behaviour).
         assert!(!verify_is_orphaned(true, true));
         // balance-verify-*: never executed anywhere → still excluded.
         assert!(verify_is_orphaned(false, false));
         // Session flag alone still suffices (parentage path).
         assert!(!verify_is_orphaned(true, false));
+    }
+
+    #[test]
+    fn unlinked_empty_session_verify_is_orphaned_even_for_active_actor() {
+        use super::verify_is_unlinked_orphan;
+        // Same session with Execute → allowed (with or without explicit parent).
+        assert!(!verify_is_unlinked_orphan(true, true, false));
+        assert!(!verify_is_unlinked_orphan(true, true, true));
+        // Cross-session Verify WITH explicit valid parent → allowed (ZEN-FIX-1).
+        assert!(!verify_is_unlinked_orphan(false, true, true));
+        // Cross-session Verify WITHOUT explicit parent → excluded (orphan).
+        assert!(verify_is_unlinked_orphan(false, true, false));
+        // Never-executed actor → always excluded.
+        assert!(verify_is_unlinked_orphan(false, false, true));
+        assert!(verify_is_unlinked_orphan(false, false, false));
     }
 }

@@ -277,6 +277,14 @@ pub struct ActorFlowState {
     /// Counts are decremented when an old step ages out.
     #[serde(default)]
     pub window: VecDeque<u8>,
+    /// [APEX FQ Integrity 2026-12-29] Parent target IDs for each credited Verify
+    /// in `window`, aligned 1:1 with `window` so aging out keeps both synchronized.
+    #[serde(default)]
+    pub window_targets: VecDeque<Option<Vec<String>>>,
+    /// [APEX FQ Integrity 2026-12-29] Verify receipts excluded because every
+    /// declared parent_receipt_id was already witnessed within the active window.
+    #[serde(default)]
+    pub duplicate_target_verify_count: u64,
     /// [F13 2026-10-20] When this hold was first applied. 0 = never held.
     /// Durable timestamp carried into HoldRecord so a restart cannot silently
     /// clear a hold by re-deriving it as under-threshold.
@@ -316,6 +324,8 @@ impl ActorFlowState {
             t0_execute_count: 0,
             t0_verify_count: 0,
             window: VecDeque::new(),
+            window_targets: VecDeque::new(),
+            duplicate_target_verify_count: 0,
             held_since_ns: 0,
             actor_class: ActorClass::Unclassified,
         }
@@ -323,6 +333,12 @@ impl ActorFlowState {
 
     /// Update from a flow receipt.
     pub fn ingest(&mut self, receipt: &FlowReceipt) {
+        let _ = self.ingest_receipt(receipt);
+    }
+
+    /// Update from a flow receipt and return `true` if a Verify was credited as
+    /// genuine unique-execution coverage (not orphan and not duplicate-target spam).
+    pub fn ingest_receipt(&mut self, receipt: &FlowReceipt) -> bool {
         self.last_seen_ns = receipt.created_at.timestamp_nanos_opt().unwrap_or(0);
         self.last_risk_class = receipt.risk_class.clone();
 
@@ -345,7 +361,20 @@ impl ActorFlowState {
         // created with risk_class T0Observe by default, and reading evidence
         // and confirming it IS verification.
         let is_verify = receipt.step_type.is_verification();
-        let excluded_verify = is_verify && receipt.mechanical_self_verify;
+        let is_orphan = is_verify && receipt.mechanical_self_verify;
+        // [APEX FQ Integrity 2026-12-29] Credit at most one Verify per unique
+        // parent execution target set within the actor's active window.
+        let is_dup_target = is_verify
+            && !is_orphan
+            && !receipt.parent_receipt_ids.is_empty()
+            && receipt.parent_receipt_ids.iter().all(|pid| {
+                self.window_targets
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|seen| seen == pid)
+            });
+        let excluded_verify = is_orphan || is_dup_target;
         let is_witness = is_verify && !excluded_verify;
         let kind: u8 = if is_work {
             1
@@ -360,19 +389,33 @@ impl ActorFlowState {
         }
         if excluded_verify {
             self.excluded_verify_count = self.excluded_verify_count.saturating_add(1);
-            if receipt.mechanical_self_verify {
+            if is_orphan {
                 self.mechanical_verify_count += 1;
             }
-        }
-        self.window.push_back(kind);
-        if self.window.len() > ACTOR_FQ_WINDOW
-            && let Some(aged_out) = self.window.pop_front()
-        {
-            match aged_out {
-                1 => self.execute_count = self.execute_count.saturating_sub(1),
-                2 => self.verify_count = self.verify_count.saturating_sub(1),
-                _ => {}
+            if is_dup_target {
+                self.duplicate_target_verify_count =
+                    self.duplicate_target_verify_count.saturating_add(1);
             }
+        }
+        let target_entry = if is_witness && !receipt.parent_receipt_ids.is_empty() {
+            Some(receipt.parent_receipt_ids.clone())
+        } else {
+            None
+        };
+        self.window.push_back(kind);
+        self.window_targets.push_back(target_entry);
+        while self.window.len() > ACTOR_FQ_WINDOW {
+            if let Some(aged_out) = self.window.pop_front() {
+                match aged_out {
+                    1 => self.execute_count = self.execute_count.saturating_sub(1),
+                    2 => self.verify_count = self.verify_count.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            let _ = self.window_targets.pop_front();
+        }
+        while self.window_targets.len() > self.window.len() {
+            let _ = self.window_targets.pop_front();
         }
         match kind {
             1 => {
@@ -419,6 +462,7 @@ impl ActorFlowState {
         //   verify:execute > 3:1 → FOSSILIZED (contact, no motion)
         //   execute:verify > 3:1 → BURNING (motion, no witness)
         self.verdict = crate::receipt::classify_quotient(self.verify_count, self.execute_count);
+        is_witness
     }
 }
 
@@ -761,6 +805,12 @@ impl InvariantEnforcer {
 
     /// Ingest a receipt and update actor state.
     pub fn ingest(&mut self, receipt: &FlowReceipt) {
+        let _ = self.ingest_and_check_verify_credited(receipt);
+    }
+
+    /// Ingest a receipt and return whether a Verify receipt was credited toward
+    /// unique-execution coverage (eligible to clear holds).
+    pub fn ingest_and_check_verify_credited(&mut self, receipt: &FlowReceipt) -> bool {
         // RED-002: canonicalize actor identity — case-variant IDs are ONE actor
         // ("A-FORGE" ≡ "a-forge"). Original case is preserved on the receipt;
         // the FQ state key is canonical.
@@ -779,7 +829,7 @@ impl InvariantEnforcer {
             state.actor_class = actor_class;
             state
         });
-        entry.ingest(receipt);
+        entry.ingest_receipt(receipt)
     }
 
     /// Run the full enforcement cycle. Returns the invariant report.
@@ -1939,5 +1989,54 @@ mod tests {
         assert!(gate.is_accepted());
         assert_eq!(enforcer.explanation_refusals, 0);
         assert!(enforcer.last_explanation_violation.is_none());
+    }
+
+    #[test]
+    fn test_duplicate_target_verifies_do_not_inflate_actor_fq() {
+        let mut state = ActorFlowState::new("agentx");
+        let mut exec_ids = Vec::new();
+        for i in 0..10 {
+            let mut ex = FlowReceipt::new_first(
+                "agentx",
+                format!("s{i}"),
+                StepType::Execute,
+                EpistemicLabel::Observation,
+                1_000,
+            );
+            ex.risk_class = RiskClass::T1Mutate;
+            exec_ids.push(ex.receipt_id.to_string());
+            state.ingest_receipt(&ex);
+        }
+        for eid in exec_ids.iter().take(3) {
+            let mut v = FlowReceipt::new_first(
+                "agentx",
+                "s0",
+                StepType::Verify,
+                EpistemicLabel::Observation,
+                1_000,
+            );
+            v.risk_class = RiskClass::T1Mutate;
+            v.parent_receipt_ids = vec![eid.clone()];
+            assert!(state.ingest_receipt(&v));
+        }
+        assert_eq!(state.verify_count, 3);
+        assert!((state.quotient.unwrap() - 0.30).abs() < 1e-9);
+
+        // Spam 10 new-ID verifies all pointing at exec_ids[0].
+        for _ in 0..10 {
+            let mut dup = FlowReceipt::new_first(
+                "agentx",
+                "s0",
+                StepType::Verify,
+                EpistemicLabel::Observation,
+                1_000,
+            );
+            dup.risk_class = RiskClass::T1Mutate;
+            dup.parent_receipt_ids = vec![exec_ids[0].clone()];
+            assert!(!state.ingest_receipt(&dup));
+        }
+        assert_eq!(state.verify_count, 3);
+        assert_eq!(state.duplicate_target_verify_count, 10);
+        assert!((state.quotient.unwrap() - 0.30).abs() < 1e-9);
     }
 }
