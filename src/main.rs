@@ -1166,6 +1166,85 @@ fn handle_client(
                                 return;
                             }
                         }
+                        // ── [F13 2026-12-31 AZ-2027-001] HOLD binds at /ingest ──
+                        // Execute/Merge above T0 from a held actor is refused before
+                        // append (423). T0Observe and Verify stay open for recovery.
+                        // Rollback flag: ARIFFLOW_INGEST_HOLD=0.
+                        if std::env::var("ARIFFLOW_INGEST_HOLD")
+                            .map(|v| v != "0")
+                            .unwrap_or(true)
+                            && matches!(receipt.step_type, StepType::Execute | StepType::Merge)
+                            && !matches!(
+                                receipt.risk_class,
+                                arifflow::receipt::RiskClass::T0Observe
+                            )
+                        {
+                            let (allowed, reason, action) = {
+                                let enf = enforcer.lock().unwrap();
+                                enf.check_actor(&receipt.actor_id)
+                            };
+                            if !allowed {
+                                eprintln!(
+                                    "[arifFlow] HOLD_BLOCKED ingest actor={} receipt={} reason={}",
+                                    receipt.actor_id, receipt.receipt_id, reason
+                                );
+                                let body = serde_json::json!({
+                                    "status": "refused", "refused": true, "stored": false,
+                                    "code": "HOLD_ACTIVE", "gate": "ingest_hold",
+                                    "actor": receipt.actor_id, "reason": reason,
+                                    "action": format!("{:?}", action),
+                                    "receipt_id": receipt.receipt_id.to_string(),
+                                    "recovery": "Verify",
+                                })
+                                .to_string();
+                                // Evidence is preserved in a separate append-only stream
+                                // (never counted as Execute). 202 = "accepted as blocked
+                                // evidence", so outbox drains stop re-sending (retry storm
+                                // measured 2026-12-31: 2,630 re-posts in 15 min under 423).
+                                let audit_path = std::env::var("ARIFFLOW_HOLD_BLOCKED_PATH")
+                                    .unwrap_or_else(|_| {
+                                        "/var/lib/arifflow/hold_blocked.jsonl".into()
+                                    });
+                                let rid = receipt.receipt_id.to_string();
+                                let already = std::fs::read_to_string(&audit_path)
+                                    .map(|t| t.contains(&rid))
+                                    .unwrap_or(false);
+                                let persisted = already
+                                    || {
+                                        let line = serde_json::json!({
+                                        "schema": "arifflow.hold_blocked/v1",
+                                        "blocked_at": chrono::Utc::now().to_rfc3339(),
+                                        "reason": reason,
+                                        "receipt": serde_json::from_str::<serde_json::Value>(raw_json.trim()).unwrap_or(serde_json::Value::Null),
+                                    }).to_string();
+                                        std::fs::OpenOptions::new()
+                                            .create(true)
+                                            .append(true)
+                                            .open(&audit_path)
+                                            .and_then(|mut f| {
+                                                use std::io::Write;
+                                                writeln!(f, "{}", line)
+                                            })
+                                            .is_ok()
+                                    };
+                                let (code_line, status_note) = if persisted {
+                                    ("202 Accepted", "blocked_evidence_persisted")
+                                } else {
+                                    ("423 Locked", "blocked_evidence_NOT_persisted")
+                                };
+                                let mut v: serde_json::Value =
+                                    serde_json::from_str(&body).unwrap_or_default();
+                                v["evidence"] = serde_json::json!(status_note);
+                                v["duplicate_block"] = serde_json::json!(already);
+                                let body = v.to_string();
+                                let response = format!(
+                                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    code_line, body.len(), body
+                                ).into_bytes();
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                        }
                         // Capture whether the caller explicitly supplied parents BEFORE
                         // session_tracker derives sequence parentage below.
                         let client_supplied_parents = !receipt.parent_receipt_ids.is_empty();
