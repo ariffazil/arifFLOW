@@ -2174,17 +2174,32 @@ mod tests {
     #[test]
     fn test_restore_holds_strict_keeps_hold_without_live_evidence() {
         let mut enf = InvariantEnforcer::default();
-        let rec = HoldRecord { actor_id: "ghost-strict".into(), held_since_ns: 42 };
-        unsafe { std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT"); }
+        let rec = HoldRecord {
+            actor_id: "ghost-strict".into(),
+            held_since_ns: 42,
+        };
+        unsafe {
+            std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT");
+        }
         let o = enf.restore_holds(std::slice::from_ref(&rec));
         assert_eq!(o.unsupported.len(), 1);
-        unsafe { std::env::set_var("ARIFLOW_HOLD_RESTORE_STRICT", "1"); }
+        unsafe {
+            std::env::set_var("ARIFLOW_HOLD_RESTORE_STRICT", "1");
+        }
         let o = enf.restore_holds(std::slice::from_ref(&rec));
-        unsafe { std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT"); }
+        unsafe {
+            std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT");
+        }
         assert_eq!(o.restored, vec!["ghost-strict".to_string()]);
         let (allowed, _, _) = enf.check_actor("ghost-strict");
         assert!(!allowed);
-        assert_eq!(enf.held_snapshot().iter().find(|h| h.actor_id == "ghost-strict").map(|h| h.held_since_ns), Some(42));
+        assert_eq!(
+            enf.held_snapshot()
+                .iter()
+                .find(|h| h.actor_id == "ghost-strict")
+                .map(|h| h.held_since_ns),
+            Some(42)
+        );
     }
     #[test]
     fn test_min_sample_floor_unblocks_tiny_window() {
@@ -2203,5 +2218,4 @@ mod tests {
         let st2 = e2.actors.get("busy").expect("tracked");
         assert!(f3_hold_condition("busy", st2, &e2.thresholds).is_some(), "STUCK must still fire at the floor");
     }
-
 }
