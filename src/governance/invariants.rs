@@ -623,15 +623,23 @@ fn f3_hold_condition(
 
     // BURN pole — execute:verify > 10:1, motion without witness.
     // v2.2: both Calhoun poles are equal-weight holds (Codex requirement).
-    if state.fq < (1.0 / thresholds.overheat_threshold) && state.execute_count > 0 {
+    // [JEV-APEX-ZEN-003 TRACK B candidate] Require a MEASURED quotient and the same
+    // min-sample floor the STUCK/FOSSILISED poles carry. `state.fq` is the deprecated
+    // alias `quotient.unwrap_or(0.0)`: an UNMEASURED window (verify_count == 0) read as
+    // FQ=0.00 and held the actor on its FIRST execute (measured: codex 2026-12-31).
+    if let Some(q) = state.quotient
+        && q < (1.0 / thresholds.overheat_threshold)
+        && state.execute_count > 0
+        && sampled
+    {
         return Some((
             format!(
                 "Actor '{}' is BURNING: FQ={:.2} (execute:verify > 10:1). Motion without witness.",
-                actor_id, state.fq
+                actor_id, q
             ),
             format!(
                 "FQ={:.2} execute_count={} verify_count={} — Helix Codex Lock 2 burn pole",
-                state.fq, state.execute_count, state.verify_count
+                q, state.execute_count, state.verify_count
             ),
         ));
     }
@@ -2204,4 +2212,50 @@ mod tests {
         assert!(f3_hold_condition("busy", st2, &e2.thresholds).is_some(), "STUCK must still fire at the floor");
     }
 
+
+    // ── JEV-APEX-ZEN-003 TRACK B — BURN-pole regression (real implementation) ──
+    #[test]
+    fn zen003_burn_requires_measured_quotient() {
+        // 1 execute, 0 verify: quotient is UNMEASURED (None). Live case: actor codex
+        // held 2026-12-31T10:22:37Z on its FIRST execute.
+        let mut e = InvariantEnforcer::default();
+        let mk = |st| FlowReceipt::new_first("codex", "s1", st, EpistemicLabel::Observation, 1_000);
+        e.ingest(&mk(StepType::Execute));
+        let st = e.actors.get("codex").expect("tracked");
+        assert_eq!(st.verify_count, 0);
+        assert!(st.quotient.is_none(), "no verify -> quotient must be UNMEASURED");
+        assert!(f3_hold_condition("codex", st, &e.thresholds).is_none(),
+            "1 execute + 0 verify is UNMEASURED, not BURNING");
+    }
+
+    #[test]
+    fn zen003_four_executes_no_verify_not_burning() {
+        let mut e = InvariantEnforcer::default();
+        let mk = |st| FlowReceipt::new_first("tiny2", "s1", st, EpistemicLabel::Observation, 1_000);
+        for _ in 0..4 { e.ingest(&mk(StepType::Execute)); }
+        let st = e.actors.get("tiny2").expect("tracked");
+        assert!(f3_hold_condition("tiny2", st, &e.thresholds).is_none(),
+            "below the sample floor an unsampled BURN must not bind");
+    }
+
+    #[test]
+    fn zen003_stuck_still_binds_at_floor() {
+        let mut e = InvariantEnforcer::default();
+        let mk = |st| FlowReceipt::new_first("busy2", "s1", st, EpistemicLabel::Observation, 1_000);
+        for _ in 0..5 { e.ingest(&mk(StepType::Execute)); }
+        let st = e.actors.get("busy2").expect("tracked");
+        let r = f3_hold_condition("busy2", st, &e.thresholds).expect("STUCK must still bind at the floor");
+        assert!(r.0.contains("STUCK"), "expected STUCK, got: {}", r.0);
+    }
+
+    #[test]
+    fn zen003_fossilized_still_binds() {
+        let mut e = InvariantEnforcer::default();
+        let mk = |st| FlowReceipt::new_first("verifier", "s1", st, EpistemicLabel::Observation, 1_000);
+        for _ in 0..5 { e.ingest(&mk(StepType::Execute)); }
+        for _ in 0..18 { e.ingest(&mk(StepType::Verify)); }
+        let st = e.actors.get("verifier").expect("tracked");
+        let r = f3_hold_condition("verifier", st, &e.thresholds).expect("FOSSILIZED must bind");
+        assert!(r.0.contains("FOSSILIZED"), "expected FOSSILIZED, got: {}", r.0);
+    }
 }
