@@ -1050,18 +1050,31 @@ impl InvariantEnforcer {
         let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&raw) else {
             return Vec::new();
         };
-        let mut out: Vec<String> = Vec::new();
-        let lowered = actor_id.trim().to_lowercase();
-        if let Some(v) = map.get(&lowered) {
-            out.push(v.clone());
-        }
+        let mut bases: Vec<String> = vec![actor_id.trim().to_lowercase()];
         if let Some((head, tail)) = actor_id.split_once('/') {
             for part in [head, tail] {
-                if let Some(v) = map.get(&part.trim().to_lowercase())
-                    && !out.contains(v)
-                {
-                    out.push(v.clone());
-                }
+                bases.push(part.trim().to_lowercase());
+            }
+        }
+        // Live ids are `<tool>-<host>` (e.g. "kimi-code-kvm4"); the alias map is
+        // keyed on the bare tool name, so also try with a trailing `-kvmN` cut.
+        let mut lookups: Vec<String> = Vec::new();
+        for b in &bases {
+            lookups.push(b.clone());
+            if let Some(i) = b.rfind("-kvm")
+                && i > 0
+                && !b[i + 4..].is_empty()
+                && b[i + 4..].chars().all(|c| c.is_ascii_digit())
+            {
+                lookups.push(b[..i].to_string());
+            }
+        }
+        let mut out: Vec<String> = Vec::new();
+        for key in lookups {
+            if let Some(v) = map.get(&key)
+                && !out.contains(v)
+            {
+                out.push(v.clone());
             }
         }
         out
@@ -1598,6 +1611,11 @@ mod tests {
             enforcer.resolve_actor_key("kimi-code").as_deref(),
             Some("fi-008"),
             "kimi-code must resolve to the held principal key"
+        );
+        assert_eq!(
+            enforcer.resolve_actor_key("kimi-code-kvm4").as_deref(),
+            Some("fi-008"),
+            "host-qualified live id must also bind to the held principal"
         );
         let (allowed, reason, _) = enforcer.check_actor("kimi-code");
         unsafe { std::env::remove_var("ARIFLOW_ALIAS_MAP_PATH") };
