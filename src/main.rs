@@ -422,6 +422,32 @@ fn stdin_protocol_loop() {
 // ── Daemon Mode ────────────────────────────────────────────────────
 
 /// HTTP response helper
+/// [F13 2026-12-31 AZ-2027-001 defect] An actor identity must carry a name.
+/// `canonical_actor_id("")` is `""`, which yields a hold row that no `/check`
+/// caller can address and that STRICT restore then keeps indefinitely.
+fn actor_identity_acceptable(actor_id: &str) -> bool {
+    !actor_id.trim().is_empty()
+}
+
+#[cfg(test)]
+mod actor_identity_tests {
+    use super::actor_identity_acceptable;
+
+    #[test]
+    fn empty_actor_id_is_rejected() {
+        assert!(!actor_identity_acceptable(""));
+        assert!(!actor_identity_acceptable("   "));
+        assert!(!actor_identity_acceptable("\t\n"));
+    }
+
+    #[test]
+    fn named_actor_id_is_accepted() {
+        assert!(actor_identity_acceptable("codex"));
+        assert!(actor_identity_acceptable("qwen-code"));
+        assert!(actor_identity_acceptable("arifos:codex"));
+    }
+}
+
 fn http_ok(body: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1149,6 +1175,29 @@ fn handle_client(
                         // opencode/333-AGI → 333-agi) so per-actor FQ is computed
                         // on one key. Subsystem lanes stay distinct.
                         receipt.actor_id = arifflow::receipt::canonical_actor_id(&receipt.actor_id);
+                        // ── [F13 2026-12-31 AZ-2027-001 defect] Fail-closed on an
+                        // empty actor identity. A nameless actor_id produces a hold row
+                        // no /check caller can name; live holds.json carried one
+                        // (created ~80ms from qwen-code) and STRICT restore then
+                        // preserved it indefinitely, blocking at the gate while being
+                        // invisible in every reported list. Reject at the door rather
+                        // than trusting each downstream consumer to skip it.
+                        if !actor_identity_acceptable(&receipt.actor_id) {
+                            eprintln!(
+                                "[arifFlow] ACTOR-ID REJECTED ingest receipt={} reason=empty_actor_id",
+                                receipt.receipt_id
+                            );
+                            let body = serde_json::json!({
+                                "status": "invalid", "stored": false, "counted": false,
+                                "code": "EMPTY_ACTOR_ID", "gate": "ingest_actor_identity",
+                                "actor": receipt.actor_id,
+                                "detail": "actor_id must be non-empty after canonicalization",
+                                "receipt_id": receipt.receipt_id.to_string(),
+                            })
+                            .to_string();
+                            let _ = stream.write_all(&http_bad_request(&body));
+                            return;
+                        }
                         // ── [APEX FQ Integrity 2026-12-29] Idempotency + parent existence ──
                         // 1. Drop replayed receipt_ids before mutating store, ledger, or FQ.
                         {

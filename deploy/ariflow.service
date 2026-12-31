@@ -9,7 +9,12 @@ Type=simple
 User=root
 WorkingDirectory=/root/arifFlow
 Environment=ARIFLOW_PORT=7073
-Environment=ARIFLOW_PERSIST_DIR=/var/lib/arifflow
+# [F13 2026-12-31 AZ-2027-001 defect] ARIFLOW_PERSIST_DIR is read by nothing —
+# the binary reads ARIFLOW_HOLD_LEDGER_PATH (main.rs hold_ledger_path()) and
+# ARIFLOW_PERSIST_PATH (main.rs:2245). The old name silently did nothing, which
+# is why an isolated A/B that set it read the live ledger instead.
+Environment=ARIFLOW_HOLD_LEDGER_PATH=/var/lib/arifflow/holds.json
+Environment=ARIFLOW_PERSIST_PATH=/var/lib/arifflow/receipts.jsonl
 Environment=ARIFLOW_TELEMETRY_PATH=/root/arifFlow-runtime/data/telemetry.jsonl
 Environment=COOLING_LEDGER_DIR=/root/arifFlow-runtime/data/cooling
 Environment=ARIFOS_URL=http://127.0.0.1:8088
