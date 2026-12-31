@@ -1188,9 +1188,38 @@ fn handle_client(
                                     "receipt_id": receipt.receipt_id.to_string(),
                                     "recovery": "Verify",
                                 }).to_string();
+                                // Evidence is preserved in a separate append-only stream
+                                // (never counted as Execute). 202 = "accepted as blocked
+                                // evidence", so outbox drains stop re-sending (retry storm
+                                // measured 2026-12-31: 2,630 re-posts in 15 min under 423).
+                                let audit_path = std::env::var("ARIFFLOW_HOLD_BLOCKED_PATH")
+                                    .unwrap_or_else(|_| "/var/lib/arifflow/hold_blocked.jsonl".into());
+                                let rid = receipt.receipt_id.to_string();
+                                let already = std::fs::read_to_string(&audit_path)
+                                    .map(|t| t.contains(&rid)).unwrap_or(false);
+                                let persisted = already || {
+                                    let line = serde_json::json!({
+                                        "schema": "arifflow.hold_blocked/v1",
+                                        "blocked_at": chrono::Utc::now().to_rfc3339(),
+                                        "reason": reason,
+                                        "receipt": serde_json::from_str::<serde_json::Value>(raw_json.trim()).unwrap_or(serde_json::Value::Null),
+                                    }).to_string();
+                                    std::fs::OpenOptions::new().create(true).append(true).open(&audit_path)
+                                        .and_then(|mut f| { use std::io::Write; writeln!(f, "{}", line) })
+                                        .is_ok()
+                                };
+                                let (code_line, status_note) = if persisted {
+                                    ("202 Accepted", "blocked_evidence_persisted")
+                                } else {
+                                    ("423 Locked", "blocked_evidence_NOT_persisted")
+                                };
+                                let mut v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                                v["evidence"] = serde_json::json!(status_note);
+                                v["duplicate_block"] = serde_json::json!(already);
+                                let body = v.to_string();
                                 let response = format!(
-                                    "HTTP/1.1 423 Locked\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                    body.len(), body
+                                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    code_line, body.len(), body
                                 ).into_bytes();
                                 let _ = stream.write_all(&response);
                                 return;
