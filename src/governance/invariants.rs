@@ -1174,7 +1174,13 @@ impl InvariantEnforcer {
             let key = rec.actor_id.to_ascii_lowercase();
 
             // Evidence test — no receipts in the live window means no hold.
-            if !self.actors.contains_key(&key) {
+            // [F13 2026-12-31 AZ-2027-001 "Lulus B"] STRICT restore: a durable HOLD
+            // survives restart even before the actor re-appears in the live window.
+            // Release stays via Verify/auto-release or POST /release (F13).
+            let strict = std::env::var("ARIFLOW_HOLD_RESTORE_STRICT")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !self.actors.contains_key(&key) && !strict {
                 outcome.unsupported.push(rec.actor_id.clone());
                 continue;
             }
@@ -2038,5 +2044,21 @@ mod tests {
         assert_eq!(state.verify_count, 3);
         assert_eq!(state.duplicate_target_verify_count, 10);
         assert!((state.quotient.unwrap() - 0.30).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_restore_holds_strict_keeps_hold_without_live_evidence() {
+        let mut enf = InvariantEnforcer::default();
+        let rec = HoldRecord { actor_id: "ghost-strict".into(), held_since_ns: 42 };
+        unsafe { std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT"); }
+        let o = enf.restore_holds(std::slice::from_ref(&rec));
+        assert_eq!(o.unsupported.len(), 1);
+        unsafe { std::env::set_var("ARIFLOW_HOLD_RESTORE_STRICT", "1"); }
+        let o = enf.restore_holds(std::slice::from_ref(&rec));
+        unsafe { std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT"); }
+        assert_eq!(o.restored, vec!["ghost-strict".to_string()]);
+        let (allowed, _, _) = enf.check_actor("ghost-strict");
+        assert!(!allowed);
+        assert_eq!(enf.held_snapshot().iter().find(|h| h.actor_id == "ghost-strict").map(|h| h.held_since_ns), Some(42));
     }
 }
