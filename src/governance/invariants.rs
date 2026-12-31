@@ -1022,7 +1022,49 @@ impl InvariantEnforcer {
                 }
             }
         }
+        // [F13 2026-12-31 AZ-2027-001] Alias binding. The HOLD ledger is keyed on
+        // the retired FI-00x code ("fi-008") while live agents present their new
+        // name ("kimi-code"). Normalisation cannot bridge a rename, so the same
+        // principal read HELD under one handle and ALLOW under the other — a
+        // silent amnesty. Read the AAA alias map and retry with its target.
+        for cand in Self::alias_candidates(actor_id) {
+            let nc = key_norm(&cand);
+            if !nc.is_empty()
+                && let Some(k) = self.actors.keys().find(|k| key_norm(k) == nc)
+            {
+                return Some(k.clone());
+            }
+        }
         None
+    }
+
+    /// Targets named by the AAA alias map for this handle (env
+    /// ARIFLOW_ALIAS_MAP_PATH, default /root/AAA/registry/alias_map.json).
+    /// Missing or malformed map = empty list, never a panic.
+    fn alias_candidates(actor_id: &str) -> Vec<String> {
+        let path = std::env::var("ARIFLOW_ALIAS_MAP_PATH")
+            .unwrap_or_else(|_| "/root/AAA/registry/alias_map.json".into());
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&raw) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        let lowered = actor_id.trim().to_lowercase();
+        if let Some(v) = map.get(&lowered) {
+            out.push(v.clone());
+        }
+        if let Some((head, tail)) = actor_id.split_once('/') {
+            for part in [head, tail] {
+                if let Some(v) = map.get(&part.trim().to_lowercase())
+                    && !out.contains(v)
+                {
+                    out.push(v.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Check if a specific actor is allowed to execute.
@@ -1521,6 +1563,48 @@ mod tests {
         assert!(
             allowed,
             "one principal must be balanced after exec+verify across two handles: {}",
+            reason
+        );
+    }
+
+    #[test]
+    fn test_resolve_actor_key_binds_alias_map_target() {
+        // [F13 2026-12-31 AZ-2027-001] The HOLD is keyed on the retired FI code
+        // ("fi-008") while the live agent presents "kimi-code". Without alias
+        // binding the same principal reads HELD under one handle and ALLOW
+        // under the other. The alias map must bridge the rename.
+        let mut enforcer = InvariantEnforcer::default();
+        for _ in 0..6 {
+            let r = FlowReceipt::new_first(
+                "fi-008",
+                "s-alias",
+                StepType::Execute,
+                EpistemicLabel::Observation,
+                1_000_000,
+            );
+            enforcer.ingest(&r);
+        }
+        enforcer.enforce();
+        assert!(!enforcer.check_actor("fi-008").0, "fi-008 must be held");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "arifflow_alias_map_test_{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, r#"{"kimi-code":"FI-008"}"#).unwrap();
+        unsafe { std::env::set_var("ARIFLOW_ALIAS_MAP_PATH", &tmp) };
+
+        assert_eq!(
+            enforcer.resolve_actor_key("kimi-code").as_deref(),
+            Some("fi-008"),
+            "kimi-code must resolve to the held principal key"
+        );
+        let (allowed, reason, _) = enforcer.check_actor("kimi-code");
+        unsafe { std::env::remove_var("ARIFLOW_ALIAS_MAP_PATH") };
+        let _ = std::fs::remove_file(&tmp);
+        assert!(
+            !allowed,
+            "kimi-code must inherit fi-008 HOLD, not pass: {}",
             reason
         );
     }
