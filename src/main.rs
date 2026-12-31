@@ -1166,6 +1166,36 @@ fn handle_client(
                                 return;
                             }
                         }
+                        // ── [F13 2026-12-31 AZ-2027-001] HOLD binds at /ingest ──
+                        // Execute/Merge above T0 from a held actor is refused before
+                        // append (423). T0Observe and Verify stay open for recovery.
+                        // Rollback flag: ARIFFLOW_INGEST_HOLD=0.
+                        if std::env::var("ARIFFLOW_INGEST_HOLD").map(|v| v != "0").unwrap_or(true)
+                            && matches!(receipt.step_type, StepType::Execute | StepType::Merge)
+                            && !matches!(receipt.risk_class, arifflow::receipt::RiskClass::T0Observe)
+                        {
+                            let (allowed, reason, action) = {
+                                let enf = enforcer.lock().unwrap();
+                                enf.check_actor(&receipt.actor_id)
+                            };
+                            if !allowed {
+                                eprintln!("[arifFlow] HOLD_BLOCKED ingest actor={} receipt={} reason={}", receipt.actor_id, receipt.receipt_id, reason);
+                                let body = serde_json::json!({
+                                    "status": "refused", "refused": true, "stored": false,
+                                    "code": "HOLD_ACTIVE", "gate": "ingest_hold",
+                                    "actor": receipt.actor_id, "reason": reason,
+                                    "action": format!("{:?}", action),
+                                    "receipt_id": receipt.receipt_id.to_string(),
+                                    "recovery": "Verify",
+                                }).to_string();
+                                let response = format!(
+                                    "HTTP/1.1 423 Locked\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(), body
+                                ).into_bytes();
+                                let _ = stream.write_all(&response);
+                                return;
+                            }
+                        }
                         // Capture whether the caller explicitly supplied parents BEFORE
                         // session_tracker derives sequence parentage below.
                         let client_supplied_parents = !receipt.parent_receipt_ids.is_empty();
