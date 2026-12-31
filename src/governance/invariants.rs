@@ -2205,3 +2205,165 @@ mod tests {
     }
 
 }
+
+// ══════════════════════════════════════════════════════════════════════════
+// BOOT-INTEGRITY REGRESSION TESTS — JEV-APEX-ZEN-005 (2026-12-31)
+//
+// Synthetic actors only. In-memory state only: no writes to /var/lib/arifflow,
+// no network, no daemon. These pin the boot/HOLD lifecycle semantics that the
+// JEV-APEX-ZEN-005 audit measured: an evidence-window restart expires persisted
+// holds, reconciliation restores a hold only where live evidence exists, and
+// the execute gate is derived synchronously at request time so the 10s
+// auto-enforcement timer is not what makes an actor safe to block.
+// ══════════════════════════════════════════════════════════════════════════
+#[cfg(test)]
+mod boot_integrity_tests {
+    use super::*;
+    use crate::receipt::{EpistemicLabel, FlowReceipt, StepType};
+
+    fn rcpt(actor: &str, step: StepType) -> FlowReceipt {
+        FlowReceipt::new_first(actor, "synth-session", step, EpistemicLabel::Observation, 1_000)
+    }
+
+    fn seed_executes(enf: &mut InvariantEnforcer, actor: &str, n: usize) {
+        for _ in 0..n {
+            enf.ingest(&rcpt(actor, StepType::Execute));
+        }
+    }
+
+    // ── 1. evidence-window restart semantics ────────────────────────────────
+    // Option A (F13 2026-10-26): a hold may not outlive the evidence window that
+    // justified it. After a window reset there is no live evidence, so the
+    // persisted verdict cannot be applied (and no shell actor may be minted).
+    #[test]
+    fn boot_evidence_window_restart_does_not_restore_hold_without_evidence() {
+        let mut enf = InvariantEnforcer::default();
+        let persisted = vec![HoldRecord {
+            actor_id: "synth-boot-ghost".to_string(),
+            held_since_ns: 1_700_000_000_000_000_000,
+        }];
+        let outcome = enf.restore_holds(&persisted);
+        assert!(outcome.restored.is_empty(), "no evidence = no restored hold");
+        assert_eq!(outcome.unsupported, vec!["synth-boot-ghost".to_string()]);
+        assert!(enf.held_snapshot().is_empty(), "no hold may survive the window reset");
+        assert!(!enf.actors.contains_key("synth-boot-ghost"), "no shell actor minted");
+    }
+
+    // The re-entry window is explicit and bounded by evidence: an actor absent
+    // from the seeded window is ALLOWED by check_actor (it has no state at
+    // all), while an actor with evidence is gated. Pinning this makes any
+    // future change to "unknown actor = allow" a visible diff rather than a
+    // silent privilege grant.
+    #[test]
+    fn boot_unknown_actor_is_allowed_and_evidenced_actor_is_gated() {
+        let mut enf = InvariantEnforcer::default();
+        let (allowed, _reason, action) = enf.check_actor("synth-never-seen");
+        assert!(allowed, "absent actor: current contract is allow (re-entry window)");
+        assert_eq!(action, EnforcerAction::Allow);
+
+        seed_executes(&mut enf, "synth-known", 5);
+        let (allowed, reason, action) = enf.check_actor("synth-known");
+        assert!(!allowed, "actor at/over the STUCK floor must be gated");
+        assert_eq!(action, EnforcerAction::Hold);
+        assert!(reason.contains("STUCK") || reason.contains("verification") || reason.contains("HELD"),
+            "denial must carry a reason, got: {}", reason);
+    }
+
+    // ── 2. persisted-HOLD reconciliation on boot ───────────────────────────
+    // When reconciliation runs (ARIFLOW_HOLD_RESTORE_ON_BOOT=1 path), a hold is
+    // re-applied only where the live window still carries evidence, the
+    // original held_since is preserved, and the actor is denied at the gate.
+    #[test]
+    fn boot_reconciliation_reapplies_hold_only_with_live_evidence() {
+        let mut enf = InvariantEnforcer::default();
+        enf.ingest(&rcpt("synth-lived", StepType::Execute));
+        let since = 1_700_000_000_000_000_000_i64;
+        let persisted = vec![
+            HoldRecord { actor_id: "synth-lived".to_string(), held_since_ns: since },
+            HoldRecord { actor_id: "synth-absent".to_string(), held_since_ns: since },
+        ];
+        let outcome = enf.restore_holds(&persisted);
+        assert_eq!(outcome.restored, vec!["synth-lived".to_string()]);
+        assert_eq!(outcome.unsupported, vec!["synth-absent".to_string()]);
+        let st = enf.actors.get("synth-lived").expect("actor must exist from evidence");
+        assert!(st.held);
+        assert_eq!(st.held_since_ns, since, "original hold timestamp must survive");
+        let (allowed, _, action) = enf.check_actor("synth-lived");
+        assert!(!allowed, "reconciled hold must gate execution");
+        assert_eq!(action, EnforcerAction::Hold);
+        assert!(enf.held_snapshot().iter().any(|h| h.actor_id == "synth-lived"));
+    }
+
+    // ── 3. startup readiness / the 10s enforcement timer is not the gate ────
+    // A freshly seeded enforcer that has never had enforce() run still denies
+    // the actor: check_actor re-derives f3_hold_condition from the live
+    // counters. The auto-enforcement timer therefore adds no safety it does
+    // not already derive, and its 10s interval cannot be a privilege window.
+    #[test]
+    fn boot_gate_blocks_before_first_enforce_cycle() {
+        let mut enf = InvariantEnforcer::default();
+        seed_executes(&mut enf, "synth-eager", 5);
+        let st = enf.actors.get("synth-eager").expect("seeded actor");
+        assert!(!st.held, "no enforce() cycle has run yet — sticky flag is false");
+        let (allowed, _reason, action) = enf.check_actor("synth-eager");
+        assert!(!allowed, "gate must block on derived counters, not on the timer's sticky flag");
+        assert_eq!(action, EnforcerAction::Hold);
+    }
+
+    // Whatever the enforcement cycle does mark held must already be denied by
+    // the gate — enforce() may never be the sole source of a block.
+    #[test]
+    fn boot_every_enforced_hold_is_denied_by_the_gate() {
+        let mut enf = InvariantEnforcer::default();
+        seed_executes(&mut enf, "synth-enforced", 6);
+        enf.ingest(&rcpt("synth-enforced", StepType::Verify));
+        seed_executes(&mut enf, "synth-fossil", 0);
+        let _ = enf.enforce();
+        for h in enf.held_snapshot() {
+            let (allowed, _, _) = enf.check_actor(&h.actor_id);
+            assert!(!allowed, "enforced hold for {} must be denied by check_actor too", h.actor_id);
+        }
+    }
+
+    // ── 4. authorised recovery, and no accidental privilege grant ───────────
+    // Release is per-actor: clearing one hold must not clear any other actor's
+    // hold, and the released actor returns to the derived gate state (not an
+    // unconditional blanket allow that bypasses counters).
+    #[test]
+    fn boot_release_is_scoped_to_one_actor_and_grants_nothing_else() {
+        let mut enf = InvariantEnforcer::default();
+        // One Execute + one Verify each: live evidence exists, FQ=1.0 sits clear
+        // of the BURN pole, and 1 Execute is below the STUCK/FOSSIL sample floor —
+        // so the hold is carried by the restored latch, not by f3 derivation.
+        for a in ["synth-alpha", "synth-beta"] {
+            enf.ingest(&rcpt(a, StepType::Execute));
+            enf.ingest(&rcpt(a, StepType::Verify));
+        }
+        let records = vec![
+            HoldRecord { actor_id: "synth-alpha".to_string(), held_since_ns: 1 },
+            HoldRecord { actor_id: "synth-beta".to_string(), held_since_ns: 1 },
+        ];
+        assert_eq!(enf.restore_holds(&records).restored.len(), 2);
+        assert!(!enf.check_actor("synth-alpha").0);
+        assert!(!enf.check_actor("synth-beta").0);
+
+        enf.release_hold("synth-alpha");
+        assert!(enf.check_actor("synth-alpha").0, "released actor must be allowed");
+        assert!(!enf.check_actor("synth-beta").0, "another actor's hold must be untouched");
+        assert!(enf.held_snapshot().iter().any(|h| h.actor_id == "synth-beta"));
+        assert!(!enf.held_snapshot().iter().any(|h| h.actor_id == "synth-alpha"));
+    }
+
+    // Released or unknown, an actor over the consecutive-execute limit is still
+    // denied: release clears the latch, never the counters.
+    #[test]
+    fn boot_release_does_not_bypass_derived_gate() {
+        let mut enf = InvariantEnforcer::default();
+        seed_executes(&mut enf, "synth-counter", 5);
+        let _ = enf.enforce();
+        enf.release_hold("synth-counter");
+        let (allowed, _reason, action) = enf.check_actor("synth-counter");
+        assert!(!allowed, "5 consecutive executes must still deny after release");
+        assert_eq!(action, EnforcerAction::Hold);
+    }
+}

@@ -2934,3 +2934,188 @@ mod actor_execute_tracker_tests {
         assert!(verify_is_unlinked_orphan(false, false, false));
     }
 }
+
+// ══════════════════════════════════════════════════════════════════════════
+// BOOT-INTEGRITY REGRESSION TESTS — JEV-APEX-ZEN-005 (2026-12-31)
+//
+// Synthetic actors only. Every ledger read/write goes to a per-test TempDir via
+// ARIFLOW_HOLD_LEDGER_PATH; /var/lib/arifflow is never touched.
+// ══════════════════════════════════════════════════════════════════════════
+#[cfg(test)]
+mod boot_integrity_tests {
+    use super::*;
+    use arifflow::receipt::EpistemicLabel;
+    use std::sync::Mutex;
+
+    // hold_ledger_path() reads a process-global env var; serialize the tests
+    // that set it so parallel test threads cannot race each other.
+    static LEDGER_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_ledger_path<T>(dir: &tempfile::TempDir, f: impl FnOnce() -> T) -> T {
+        let path = dir.path().join("holds.json");
+        // SAFETY: serialized by LEDGER_ENV_LOCK for the lifetime of this closure.
+        unsafe { std::env::set_var("ARIFLOW_HOLD_LEDGER_PATH", &path) };
+        let out = f();
+        unsafe { std::env::remove_var("ARIFLOW_HOLD_LEDGER_PATH") };
+        out
+    }
+
+    fn held_actor_enforcer(actor: &str) -> InvariantEnforcer {
+        let mut enf = InvariantEnforcer::default();
+        for _ in 0..5 {
+            enf.ingest(&FlowReceipt::new_first(
+                actor,
+                "synth-boot-session",
+                StepType::Execute,
+                EpistemicLabel::Observation,
+                1_000,
+            ));
+        }
+        let _ = enf.enforce();
+        assert!(
+            enf.held_snapshot().iter().any(|h| h.actor_id == actor),
+            "fixture must actually hold {actor}"
+        );
+        enf
+    }
+
+    // ── missing / damaged evidence file ────────────────────────────────────
+    #[test]
+    fn boot_load_missing_ledger_is_empty_not_an_error() {
+        let _g = LEDGER_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let got = with_ledger_path(&dir, || load_hold_ledger());
+        assert!(got.is_empty(), "first boot / missing ledger must load as empty");
+    }
+
+    #[test]
+    fn boot_load_damaged_ledger_is_empty_and_never_panics() {
+        let _g = LEDGER_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("truncated.json", "{\"schema\":\"arifflow.hold_ledger/v1\",\"holds\":[{\"actor_id\":"),
+            ("garbage.json", "not json at all\n"),
+            ("empty.json", ""),
+            ("wrong_shape.json", "{\"holds\":\"not-an-array\"}"),
+            ("records_wrong.json", "{\"holds\":[{\"no_actor_id\":true}]}"),
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, body).unwrap();
+            let path = dir.path().join(format!("{name}.active"));
+            std::fs::copy(&p, &path).unwrap();
+            // Point the loader at each damaged file in turn.
+            unsafe { std::env::set_var("ARIFLOW_HOLD_LEDGER_PATH", &path) };
+            let got = load_hold_ledger();
+            unsafe { std::env::remove_var("ARIFLOW_HOLD_LEDGER_PATH") };
+            assert!(got.is_empty(), "damaged ledger {name} must fail closed to empty");
+        }
+    }
+
+    // ── persisted-HOLD reconciliation round-trip ────────────────────────────
+    #[test]
+    fn boot_persist_then_load_roundtrips_holds_atomically() {
+        let _g = LEDGER_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let enf = held_actor_enforcer("synth-boot-hold");
+        let expected = enf.held_snapshot();
+
+        with_ledger_path(&dir, || persist_hold_ledger(&enf));
+
+        let raw = std::fs::read_to_string(dir.path().join("holds.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["schema"], "arifflow.hold_ledger/v1");
+        assert_eq!(v["hold_count"], expected.len());
+        assert_eq!(v["holds"][0]["actor_id"], "synth-boot-hold");
+        assert!(
+            !dir.path().join("holds.json.tmp").exists(),
+            "write-then-rename must leave no tmp residue"
+        );
+
+        let reloaded = with_ledger_path(&dir, || load_hold_ledger());
+        assert_eq!(reloaded.len(), expected.len());
+        assert_eq!(reloaded[0].actor_id, "synth-boot-hold");
+        assert!(reloaded[0].held_since_ns > 0, "hold timestamp must round-trip");
+
+        // The round-tripped hold still gates the actor after a fresh boot
+        // (fresh enforcer must first carry the actor's evidence, as seeding does).
+        let mut fresh = InvariantEnforcer::default();
+        fresh.ingest(&FlowReceipt::new_first(
+            "synth-boot-hold",
+            "synth-boot-session",
+            StepType::Execute,
+            EpistemicLabel::Observation,
+            1_000,
+        ));
+        let outcome = fresh.restore_holds(&reloaded);
+        assert_eq!(outcome.restored, vec!["synth-boot-hold".to_string()]);
+        assert!(!fresh.check_actor("synth-boot-hold").0);
+    }
+
+    #[test]
+    fn boot_persist_of_empty_enforcer_clears_ledger_holds() {
+        // Option A boot writes back the post-expiry set: an expiry must be
+        // durable, not just logged, so a second restart sees the purged ledger.
+        let _g = LEDGER_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let empty = InvariantEnforcer::default();
+        with_ledger_path(&dir, || persist_hold_ledger(&empty));
+        let raw = std::fs::read_to_string(dir.path().join("holds.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["hold_count"], 0);
+        let back = with_ledger_path(&dir, || load_hold_ledger());
+        assert!(back.is_empty(), "purged ledger must reload empty");
+    }
+
+    // ── startup readiness (source order pinned) ─────────────────────────────
+    // The HTTP surface must not be reachable until the hold ledger has been
+    // loaded, the F13 2026-10-26 expiry decision has been witnessed, and the
+    // post-decision ledger has been written back. This test fails if the
+    // listener bind is ever moved above any of those steps.
+    #[test]
+    fn boot_listener_binds_only_after_hold_reconciliation() {
+        let src = include_str!("main.rs");
+        let src = &src[..src.find("mod boot_integrity_tests").expect("this module")];
+        let bind = src
+            .find("TcpListener::bind(&addr)")
+            .expect("daemon must bind a listener");
+        assert_eq!(
+            src.matches("TcpListener::bind(&addr)").count(),
+            1,
+            "exactly one bind site — a second bind above reconciliation would reopen the window"
+        );
+        for (label, marker) in [
+            ("hold ledger load", "let persisted = load_hold_ledger();"),
+            ("evidence-window expiry", "HOLD EXPIRED — evidence window restarted"),
+            ("expiry decision witness", "\"authority\": \"F13 2026-10-26 option_A_hold_ttl_follows_evidence\""),
+            ("ledger write-back", "persist_hold_ledger(&enforcer.lock().unwrap());"),
+            ("receipt seeding", "Seeded session-orphan tracker"),
+            ("auto-enforcement timer", "Auto-enforcement timer"),
+        ] {
+            let pos = src
+                .find(marker)
+                .unwrap_or_else(|| panic!("readiness marker missing: {label} ({marker})"));
+            assert!(
+                pos < bind,
+                "{label} ({pos}) must precede the listener bind ({bind}), or a held actor \
+                 can reach /check or /ingest before its hold is reconciled"
+            );
+        }
+    }
+
+    // Isolation key pinned: the A/B harness that showed 5-vs-6 expiry lines set
+    // ARIFLOW_PERSIST_DIR, which this binary has never read. The real paths are
+    // ARIFLOW_HOLD_LEDGER_PATH and ARIFLOW_PERSIST_PATH; tests and A/B runs
+    // must point BOTH at a temp dir or they read the live ledger.
+    #[test]
+    fn boot_isolation_env_names_are_the_ones_the_binary_reads() {
+        let src = include_str!("main.rs");
+        let src = &src[..src.find("mod boot_integrity_tests").expect("this module")];
+        let dead = format!("ARIFLOW_{}", "PERSIST_DIR");
+        assert!(src.contains("ARIFLOW_HOLD_LEDGER_PATH"));
+        assert!(src.contains("ARIFLOW_PERSIST_PATH"));
+        assert!(
+            !src.contains(&dead),
+            "ARIFLOW_PERSIST_DIR is dead; an A/B harness using it is not isolated"
+        );
+    }
+}
