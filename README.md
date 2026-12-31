@@ -1,11 +1,11 @@
 <!-- SOT-MANIFEST
 federation_release: v2026.11.22
-last_verified: 2026-11-21T13:20:00Z
-live_commit: 0719289 (v2026.11.22 on origin/main; daemon ok-v3-vector / qg.v0.3.1-vector)
+last_verified: 2026-12-31T02:01:37Z
+live_commit: 641222a1d261 (repo_sha on the public /health; not in this repository on 2026-12-31, so the running build can differ from the source here)
 apex_zen: A2A delegates ⊥ MCP equips ⊥ ACT mutates ⊥ arifOS governs ⊥ F13 decides
 organ: arifFlow
 role: METABOLISM organ — FQ pulse, receipt metabolism, attention checkpointing
-runtime: arifflow.service (HTTP :7073; 0 MCP tools)
+runtime: arifflow.service (HTTP :7073) + a separate MCP server (:7075; 8 tools, host only)
 authority: METABOLIZE_ONLY — never judges, never executes
 truth_rule: cargo test + curl :7073/health beat any prose below
 -->
@@ -58,21 +58,21 @@ When intelligence is abundant, momentum becomes the disease: agents execute fast
 | **Developer** | A Rust daemon (`cargo build --release`), shell + Python clients, and a JSON health surface to wire into your loop |
 | **Auditor** | [Current verified state](#current-verified-state) · [`ARIFLOW_KERNEL_CANON.md`](./ARIFLOW_KERNEL_CANON.md) · [`FLOW_OWNERSHIP_LEDGER.md`](./FLOW_OWNERSHIP_LEDGER.md) · hash-chained receipts |
 
-Live: `https://arifflow.arif-fazil.com/health` · daemon `:7073` · sister organs [arifOS](https://github.com/ariffazil/arifOS) · [A-FORGE](https://github.com/ariffazil/A-FORGE) · [WELL](https://github.com/ariffazil/WELL) · [FRAME](https://github.com/ariffazil/FRAME) · [CHRON](https://github.com/ariffazil/CHRON)
+Live: `https://arifflow.arif-fazil.com/health` · daemon `:7073` · sister organs [arifOS](https://github.com/ariffazil/arifOS) · [A-FORGE](https://github.com/ariffazil/A-FORGE) · [WELL](https://github.com/ariffazil/WELL) · [FRAME](https://github.com/ariffazil/FRAME) · [CHRON](https://chron.arif-fazil.com/)
 
 ---
 
 ## Where arifFlow sits in the loop
 
-The federation loop is: human purpose, [arifOS](https://github.com/ariffazil/arifOS#how-the-federation-works) judges, [A-FORGE](https://github.com/ariffazil/A-FORGE#the-loop-with-arifos) executes, then [FRAME](https://github.com/ariffazil/FRAME#where-frame-sits-in-the-loop) and [CHRON](https://github.com/ariffazil/CHRON#where-chron-sits-in-the-loop) check what happened. arifFlow reads the receipts those steps leave behind and measures whether verification is keeping pace with execution.
+The federation loop is: human purpose, [arifOS](https://github.com/ariffazil/arifOS#how-the-federation-works) judges, [A-FORGE](https://github.com/ariffazil/A-FORGE#the-loop-with-arifos) executes, then [FRAME](https://github.com/ariffazil/FRAME#where-frame-sits-in-the-loop) and [CHRON](https://chron.arif-fazil.com/) check what happened. arifFlow reads the receipts those steps leave behind and measures whether verification is keeping pace with execution.
 
-Observed on the host, 2026-12-13 (`/health`): 1000 receipts held, 25 execute and 31 verify events, verdict `FLOWING`, no barriers. These are counts from the running daemon, not a judgement about whether any single action was right.
+Observed through the public address, 2026-12-31 (`/health`): 1000 receipts held, 7 execute and 65 verify events in the window, verdict `FLOWING`, no barriers. These are counts from the running daemon, not a judgement about whether any single action was right.
 
 ## What works today
 
 - **The metabolism daemon is live** — health, ingest, check, release, enforce, flow endpoints on `:7073` (observed 2026-10-16).
 - **Chain-aware receipt ingestion** — receipts with an invalid `previous_receipt_hash` are rejected; the receipt stream is tamper-evident by construction.
-- **FQ gating with real enforcement** — held actors were observed at probe time; holds, throttles and restricted-actor state are all visible on `/health`.
+- **FQ gating** — an actor whose checks fall behind is marked held, and `POST /check` then answers `allowed: false`. The answer is advice to the caller: the daemon does not stop an agent by itself.
 - **VAULT999 sealing wired into the runtime ingest path** — sealed receipts append to `arifOS/VAULT999/arifflow_sealed.jsonl` as a hash chain (`src/main.rs`, `vault_sealer.seal(...)`). Earlier README text claiming "not wired" was stale and is corrected here (also corrected by the 2026-09-07 FI-008 audit).
 - **Auto-enforcement cycle** for the flow-plane invariants, running on an interval in the daemon.
 
@@ -81,6 +81,7 @@ Observed on the host, 2026-12-13 (`/health`): 1000 receipts held, 25 execute and
 - **BSP scheduler at runtime** — compiled, but invoked only from the `stdin_protocol_loop`, not the daemon path.
 - **Cross-organ coordination bridges** (arifOS `:8088`, A-FORGE `:7071`) — compiled, not called from the daemon.
 - **Merkle checkpointing at daemon runtime** — computed in the scheduler path only.
+- **Stopping power of a hold** — a hold works only if the agent's own hook asks `/check` first and obeys the answer. Since [#60](https://github.com/ariffazil/arifFLOW/pull/60) a held agent's execute receipts are set aside, but no measurement published here shows a held agent stopping.
 - **Gaming-resistance of the FQ formula** — no adversarial evaluation published.
 - **Independent audit / stranger reproducibility** — self-measurement and maintainer observation only.
 
@@ -126,7 +127,7 @@ Clients: [`scripts/check.sh`](./scripts/check.sh) (shell) · [`src/py/arifflow/c
 
 Metabolism is not inheritance. arifFlow reliably *records* what happened; the harder question is whether a recorded consequence *comes back* and changes a later decision. That is arifFlow's half of the inheritance chain, and it is the half that is not yet closed.
 
-**Where it stands, measured 2026-11-28T19:25:16Z** (read-only instrument: [`ariffazil/arifOS` → `scripts/measure_inheritance.py`](https://github.com/ariffazil/arifOS/blob/main/scripts/measure_inheritance.py); the same measurement is recorded in [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) under `inheritance_loop`. These are dated counts and the ledger moves — re-run the instrument, it is the source of truth, not this table):
+**Where it stands, measured 2026-11-28T19:25:16Z** (read-only instrument: [`ariffazil/arifOS` → `scripts/measure_inheritance.py`](https://github.com/ariffazil/arifOS/blob/0eab5ba6797b1ac77acc13a25e858be59dead0a6/scripts/measure_inheritance.py); the same measurement is recorded in [`FLOW_GRAPH.json`](./FLOW_GRAPH.json) under `inheritance_loop`. These are dated counts and the ledger moves — re-run the instrument, it is the source of truth, not this table):
 
 | Link | Owner | Status | Evidence |
 |---|---|---|---|
@@ -176,12 +177,12 @@ The inheritance chain is inspectable without mutating anything. All are `POST`; 
 
 ## Current verified state
 
-**Observed at: 2026-11-18T07:35:12Z** — method: `curl http://127.0.0.1:7073/health` (and public redacted aggregate `https://arifflow.arif-fazil.com/health`) on the production host.
+**Observed at: 2026-12-31T02:01:37Z** — method: `curl https://arifflow.arif-fazil.com/health`, from outside the production host.
 
-- Status: `ok-v3-vector` · flow verdict: **COHERENCE_FRACTURE** (constellation `COHERENCE_FRACTURE`, fused rank `0.694`, coupled witness `w3=0.4622` PATHOLOGICAL · `g=0.5184` CAUTION; dynamic per probe window)
-- FQ quotient (window): **1.05** (`verify=20 / execute=15` in snapshot across 100-receipt sample window; `receipts=1000` recorded)
-- Actors tracked: **34** · held at host probe: `agy` (`HELD: FQ=1.00`) · public `/health` redacts per-actor map (`public_host_aggregate_only`)
-- Invariant counters: `2266` enforcement cycles · `108` holds recorded · formula `qg.v0.3.1-vector`
+- Status: `ok-v3-vector` · flow verdict: **FLOWING**
+- FQ quotient (window): **1.19** (a gated average over the actors, not 65 ÷ 7; the 100-receipt window held `verify=65`, `execute=7`; `receipts=1000` in memory)
+- Actors tracked: **25** · held: **2** · release `2026.11.22` · formula `qg.v0.3.1-vector`
+- Running build: `641222a1d261`, started `2026-12-31T01:50:34Z`. That commit was not in this repository when this was written. Since [#60](https://github.com/ariffazil/arifFLOW/pull/60), execute receipts above T0 from a held actor go to a separate file and are not counted, so the numbers above leave that work out.
 
 Dynamic state is generated by probe. If this section conflicts with the live endpoint, the endpoint wins.
 
@@ -288,16 +289,16 @@ Disclosure policy and threat model: [`SECURITY.md`](./SECURITY.md).
 **DITEMPA BUKAN DIBERI** — Forged, Not Given. *Flow observes. arifOS judges. A-FORGE executes. The pulse never commands.*
 
 <!-- FEDERATION-STANDARD v2026-12-13 START :: 333-AGI federation alignment :: source: earlier audit rows kept as written + live probes 2026-12-13 :: previous: v2026-11-18 333-AGI audit :: source: live probes + git :: regenerate: re-run probe -->
-## 🔗 Federation Identity (verified 2026-11-18)
+## 🔗 Federation Identity (re-verified 2026-12-31)
 | Field | Value |
 |---|---|
 | Organ | `arifflow` · METABOLISM · federation_metabolism |
-| Ports | 7073 (HTTP; 0 MCP tools) |
+| Ports | 7073 (HTTP) · 7075 (MCP, 8 tools, host only) |
 | Unit | arifflow.service |
 | Authority ceiling | METABOLIZE_ONLY |
-| Live (SOT probe @2026-11-18) | UP (`ok-v3-vector` · `COHERENCE_FRACTURE`) |
-| Origin `main` | `f8b1bb3` (`v2026.11.22`) |
-| Public Health | https://arifflow.arif-fazil.com/health (aggregate-only; per-actor redacted) |
+| Live (public probe 2026-12-31) | UP (`ok-v3-vector` · `FLOWING`) |
+| Origin `main` | `d45943d` on 2026-12-31; the running build reports `641222a1d261` |
+| Public Health | https://arifflow.arif-fazil.com/health |
 | Rollback | /opt/arifflow/bin/ROLLBACK.md (3-tier) |
 | Federation overview | The whole federation in plain language: [arifOS README](https://github.com/ariffazil/arifOS/blob/main/README.md), section "One federation, distinct responsibilities". The ratified boundaries are in [FEDERATION_CONTRACT.md](https://github.com/ariffazil/arifOS/blob/main/FEDERATION_CONTRACT.md). |
 | Agent discovery (A2A) | https://aaa.arif-fazil.com/.well-known/agent.json - AAA owns the federation's single discovery card; no component publishes a competing copy |
