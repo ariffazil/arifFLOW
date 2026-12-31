@@ -498,6 +498,19 @@ pub struct FqThresholds {
     pub throttle_cooldown_s: u64,
     /// How often the enforcement loop runs (seconds)
     pub enforcement_interval_s: u64,
+    /// [F13 2026-12-31 Option A] Minimum work (non-T0) Executes in the window
+    /// before the STUCK / FOSSILIZED quotient poles may HOLD. Below this the
+    /// quotient is too small a sample: with execute=1 only verify in [1,3] is
+    /// admissible, both poles HOLD, and new Executes are blocked before they
+    /// are recorded, so the actor can never rebalance (measured live on
+    /// kimi-code/FI-008, 2026-12-31). Runaway unverified execution below the
+    /// floor stays bounded by `max_consecutive_executes` (THROTTLE).
+    #[serde(default = "default_min_sample_executes")]
+    pub min_sample_executes: u64,
+}
+
+fn default_min_sample_executes() -> u64 {
+    5
 }
 
 impl Default for FqThresholds {
@@ -509,6 +522,7 @@ impl Default for FqThresholds {
             max_consecutive_executes: 5,
             throttle_cooldown_s: 30,
             enforcement_interval_s: 10,
+            min_sample_executes: default_min_sample_executes(),
         }
     }
 }
@@ -582,8 +596,11 @@ fn f3_hold_condition(
         .fq_required()
         .max(thresholds.stuck_threshold);
 
+    // [F13 2026-12-31 Option A] Quotient poles need a minimum sample.
+    let sampled = state.execute_count >= thresholds.min_sample_executes.max(1);
+
     // STUCK — below the floor.
-    if fq_value < fq_required && state.execute_count > 0 {
+    if fq_value < fq_required && state.execute_count > 0 && sampled {
         return Some((
             format!(
                 "Actor '{}' is STUCK: FQ={:.2} < fq_required={:.2} (risk_class={}). execute={} verify={}",
@@ -623,6 +640,7 @@ fn f3_hold_condition(
     if let Some(q) = state.quotient
         && q > thresholds.fossilisation_threshold
         && state.execute_count > 0
+        && sampled
     {
         // [F13 2026-10-26 — option C, ratified by Arif] VERIFICATION-NATIVE ROLE
         // EXEMPTION. A role whose assignment IS verification cannot be
@@ -2168,4 +2186,22 @@ mod tests {
         assert!(!allowed);
         assert_eq!(enf.held_snapshot().iter().find(|h| h.actor_id == "ghost-strict").map(|h| h.held_since_ns), Some(42));
     }
+    #[test]
+    fn test_min_sample_floor_unblocks_tiny_window() {
+        // Live case 2026-12-31: execute=1 verify=4 -> FOSSILIZED deadlock.
+        let mut enforcer = InvariantEnforcer::default();
+        let mk = |st| FlowReceipt::new_first("tiny", "s1", st, EpistemicLabel::Observation, 1_000);
+        enforcer.ingest(&mk(StepType::Execute));
+        for _ in 0..4 { enforcer.ingest(&mk(StepType::Verify)); }
+        let st = enforcer.actors.get("tiny").expect("tracked");
+        assert!(f3_hold_condition("tiny", st, &enforcer.thresholds).is_none(),
+            "1 execute is below the sample floor; quotient poles must not HOLD");
+        // At/above the floor the poles bite again: 5 executes, 0 verify -> STUCK.
+        let mut e2 = InvariantEnforcer::default();
+        let mk2 = |st| FlowReceipt::new_first("busy", "s1", st, EpistemicLabel::Observation, 1_000);
+        for _ in 0..5 { e2.ingest(&mk2(StepType::Execute)); }
+        let st2 = e2.actors.get("busy").expect("tracked");
+        assert!(f3_hold_condition("busy", st2, &e2.thresholds).is_some(), "STUCK must still fire at the floor");
+    }
+
 }
