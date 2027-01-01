@@ -1274,6 +1274,24 @@ impl InvariantEnforcer {
                 }
                 continue;
             }
+            // ── [F13 2026-12-31 AZ-2027-001 clarification] Durable ≠ unclearable.
+            // "Lulus B" was written against the rolling-window case handled above:
+            // an actor that has aged out of the receipt window must not lose its
+            // hold to a restart. It was never a licence to resurrect a verdict whose
+            // cause the live ledger has just re-evaluated to CLEAR. `codex` on
+            // 2026-12-31 is the measured case: BURN fixed, re-derivation clean, hold
+            // re-applied anyway. Such an actor cannot execute, so it can never emit
+            // the Verify that is the only legitimate release path — and a block no
+            // legitimate action can lift is a permanent BAN, which F2 forbids.
+            // Opt-in: the shipped default leaves restart behaviour unchanged.
+            let skip_cleared = std::env::var("ARIFLOW_HOLD_RESTORE_SKIP_CLEARED")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if skip_cleared && self.actors.contains_key(&key) {
+                outcome.cleared.push(rec.actor_id.clone());
+                continue;
+            }
+
             // Live evidence exists and re-derivation left the actor un-held →
             // re-apply the durable verdict on top of the re-derived state.
             // [F-4 2026-10-25] The state keeps the same registration-time class
@@ -1308,6 +1326,9 @@ impl InvariantEnforcer {
 pub struct RestoreOutcome {
     pub restored: Vec<String>,
     pub unsupported: Vec<String>,
+    /// Hold records declined because the live ledger has re-evaluated the actor
+    /// to CLEAR. Distinct from `unsupported`: those had no evidence at all.
+    pub cleared: Vec<String>,
 }
 
 /// A durable record of one held actor.
@@ -2169,6 +2190,56 @@ mod tests {
         assert_eq!(state.verify_count, 3);
         assert_eq!(state.duplicate_target_verify_count, 10);
         assert!((state.quotient.unwrap() - 0.30).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_skip_cleared_declines_to_restore_a_cause_that_re_derivation_cleared() {
+        let rec = HoldRecord { actor_id: "codex-clear".into(), held_since_ns: 7 };
+
+        // The actor is in the live window and re-derivation leaves it un-held:
+        // one Execute, no Verify — the post-BURN-fix shape that is NOT burned.
+        fn clean_actor(enf: &mut InvariantEnforcer) {
+            let r = FlowReceipt::new_first(
+                "codex-clear",
+                "s-clear",
+                StepType::Execute,
+                EpistemicLabel::Observation,
+                1_000_000,
+            );
+            enf.ingest(&r);
+        }
+
+        // Default: today's behaviour — the durable verdict is re-applied.
+        let mut enf = InvariantEnforcer::default();
+        clean_actor(&mut enf);
+        unsafe { std::env::set_var("ARIFLOW_HOLD_RESTORE_STRICT", "1"); }
+        let o = enf.restore_holds(std::slice::from_ref(&rec));
+        unsafe { std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT"); }
+        assert_eq!(o.restored, vec!["codex-clear".to_string()]);
+        assert!(o.cleared.is_empty());
+        assert!(!enf.check_actor("codex-clear").0, "default still blocks");
+
+        // Opt-in: a hold whose cause is gone is not resurrected — and declining to
+        // restore must leave the live verdict exactly as re-derivation left it.
+        let mut enf2 = InvariantEnforcer::default();
+        clean_actor(&mut enf2);
+        let before = enf2.check_actor("codex-clear").0;
+        unsafe { std::env::set_var("ARIFLOW_HOLD_RESTORE_STRICT", "1"); }
+        unsafe { std::env::set_var("ARIFLOW_HOLD_RESTORE_SKIP_CLEARED", "1"); }
+        let o2 = enf2.restore_holds(std::slice::from_ref(&rec));
+        unsafe { std::env::remove_var("ARIFLOW_HOLD_RESTORE_STRICT"); }
+        unsafe { std::env::remove_var("ARIFLOW_HOLD_RESTORE_SKIP_CLEARED"); }
+        assert_eq!(o2.cleared, vec!["codex-clear".to_string()]);
+        assert!(o2.restored.is_empty());
+        assert_eq!(
+            before,
+            enf2.check_actor("codex-clear").0,
+            "declining to restore must not change the live verdict"
+        );
+        assert!(
+            !enf2.held_snapshot().iter().any(|h| h.actor_id == "codex-clear"),
+            "no durable hold is left behind"
+        );
     }
 
     #[test]

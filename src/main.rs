@@ -2408,6 +2408,23 @@ fn daemon_mode() {
                 outcome.restored.len(),
                 outcome.unsupported.len()
             );
+            if !outcome.cleared.is_empty() {
+                eprintln!(
+                    "[arifFlow] DECLINED to restore holds whose cause re-derivation has cleared: {}",
+                    outcome.cleared.join(", ")
+                );
+                for actor in &outcome.cleared {
+                    append_release_audit(&serde_json::json!({
+                        "surface": "arifFlow:7073/boot",
+                        "decision": "DECLINED_RESTORE",
+                        "reason": "hold_cause_cleared_by_rederivation",
+                        "target_actor": actor,
+                        "persisted_holds": persisted.len(),
+                        "authority": "F13 2026-12-31 AZ-2027-001 clarification",
+                        "routed_organ": "arifFlow",
+                    }));
+                }
+            }
             for actor in &outcome.restored {
                 append_release_audit(&serde_json::json!({
                     "surface": "arifFlow:7073/boot",
